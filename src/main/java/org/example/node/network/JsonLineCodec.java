@@ -1,0 +1,217 @@
+package org.example.node.network;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.example.cluster.NodeEndpoint;
+import org.example.protocol.ClusterConfig;
+import org.example.protocol.ProtocolConstants.MessageType;
+import org.example.protocol.ProtocolConstants.OperationType;
+import org.example.protocol.ProtocolConstants.ReplicationMode;
+import org.example.protocol.model.ProtocolMessages;
+
+import java.util.HashMap;
+import java.util.Map;
+
+public class JsonLineCodec {
+    private final ObjectMapper objectMapper = new ObjectMapper();
+
+    public JsonNode parseTree(String line) {
+        try {
+            return objectMapper.readTree(line);
+        } catch (JsonProcessingException e) {
+            throw new IllegalArgumentException("Malformed JSON payload", e);
+        }
+    }
+
+    public ProtocolMessages.ClientRequest parseClientRequest(String line) {
+        JsonNode root = parseTree(line);
+        MessageType type = readMessageType(root);
+        return toClientRequest(root, type);
+    }
+
+    public String tryExtractRequestId(String line) {
+        try {
+            JsonNode root = parseTree(line);
+            return readText(root, "requestId");
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    public String toJsonLine(Object payload) {
+        try {
+            return objectMapper.writeValueAsString(payload) + System.lineSeparator();
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("Failed to serialize payload", e);
+        }
+    }
+
+    public MessageType readMessageType(JsonNode root) {
+        String rawType = readText(root, "type");
+        if (rawType == null || rawType.isBlank()) {
+            throw new IllegalArgumentException("type is required");
+        }
+        try {
+            return MessageType.valueOf(rawType);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Unsupported message type: " + rawType, e);
+        }
+    }
+
+    public ProtocolMessages.ClientRequest toClientRequest(JsonNode root, MessageType type) {
+        return new ProtocolMessages.ClientRequest(
+                readText(root, "requestId"),
+                readText(root, "clientId"),
+                type,
+                readText(root, "key"),
+                readText(root, "value")
+        );
+    }
+
+    public ProtocolMessages.ClusterUpdate toClusterUpdate(JsonNode root) {
+        String leaderNodeId = readText(root, "leaderNodeId");
+        Map<String, NodeEndpoint> members = parseMembers(root.get("members"));
+        ClusterConfig clusterConfig = parseClusterConfig(root.get("clusterConfig"));
+        return new ProtocolMessages.ClusterUpdate(leaderNodeId, members, clusterConfig);
+    }
+
+    public ProtocolMessages.ReplicationEvent toReplicationEvent(JsonNode root) {
+        String operationId = readText(root, "operationId");
+        String originNodeId = readText(root, "originNodeId");
+        String rawOperationType = readText(root, "operationType");
+        OperationType operationType = rawOperationType == null ? null : OperationType.valueOf(rawOperationType);
+        String key = readText(root, "key");
+        String value = readText(root, "value");
+        return new ProtocolMessages.ReplicationEvent(operationId, originNodeId, operationType, key, value);
+    }
+
+    public ProtocolMessages.ReplicationAck toReplicationAck(JsonNode root) {
+        String operationId = readText(root, "operationId");
+        String fromNodeId = readText(root, "fromNodeId");
+        return new ProtocolMessages.ReplicationAck(operationId, fromNodeId);
+    }
+
+    public ProtocolMessages.NodeResponse parseNodeResponse(String line) {
+        try {
+            return objectMapper.readValue(line, ProtocolMessages.NodeResponse.class);
+        } catch (JsonProcessingException e) {
+            throw new IllegalArgumentException("Malformed node response payload", e);
+        }
+    }
+
+    public String readText(JsonNode root, String fieldName) {
+        JsonNode node = root.get(fieldName);
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        return node.asText();
+    }
+
+    private Map<String, NodeEndpoint> parseMembers(JsonNode membersNode) {
+        if (membersNode == null || membersNode.isNull() || !membersNode.isObject()) {
+            return new HashMap<String, NodeEndpoint>();
+        }
+
+        Map<String, Map<String, Object>> rawMembers = objectMapper.convertValue(
+                membersNode,
+                new TypeReference<Map<String, Map<String, Object>>>() {
+                }
+        );
+
+        Map<String, NodeEndpoint> members = new HashMap<String, NodeEndpoint>();
+        for (Map.Entry<String, Map<String, Object>> entry : rawMembers.entrySet()) {
+            String memberId = entry.getKey();
+            Map<String, Object> rawNode = entry.getValue();
+
+            if (rawNode == null) {
+                continue;
+            }
+
+            String nodeId = asString(rawNode.get("nodeId"));
+            if (nodeId == null || nodeId.isBlank()) {
+                nodeId = memberId;
+            }
+            String host = asString(rawNode.get("host"));
+            int port = asIntOrNegativeOne(rawNode.get("port"));
+
+            if (host == null || host.isBlank() || port <= 0) {
+                continue;
+            }
+
+            members.put(memberId, new NodeEndpoint(nodeId, host, port));
+        }
+        return members;
+    }
+
+    private ClusterConfig parseClusterConfig(JsonNode clusterConfigNode) {
+        if (clusterConfigNode == null || clusterConfigNode.isNull() || !clusterConfigNode.isObject()) {
+            return null;
+        }
+
+        String rawMode = readText(clusterConfigNode, "replicationMode");
+        ReplicationMode replicationMode = null;
+        if (rawMode != null && !rawMode.isBlank()) {
+            replicationMode = ReplicationMode.valueOf(rawMode);
+        }
+
+        int replicationFactor = readIntOrZero(clusterConfigNode, "replicationFactor");
+        Integer semiSyncAcks = readSemiSyncAcks(clusterConfigNode);
+        int replicationDelayMinMs = readIntOrZero(clusterConfigNode, "replicationDelayMinMs");
+        int replicationDelayMaxMs = readIntOrZero(clusterConfigNode, "replicationDelayMaxMs");
+
+        return new ClusterConfig(
+                replicationMode,
+                replicationFactor,
+                semiSyncAcks,
+                replicationDelayMinMs,
+                replicationDelayMaxMs
+        );
+    }
+
+    private int readIntOrZero(JsonNode root, String fieldName) {
+        JsonNode node = root.get(fieldName);
+        if (node == null || node.isNull()) {
+            return 0;
+        }
+        if (!node.isInt() && !node.isLong() && !node.isTextual()) {
+            return 0;
+        }
+        try {
+            return node.asInt();
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    private Integer readSemiSyncAcks(JsonNode root) {
+        JsonNode node = root.get("semiSyncAcks");
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        try {
+            return node.asInt();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private String asString(Object value) {
+        return value == null ? null : String.valueOf(value);
+    }
+
+    private int asIntOrNegativeOne(Object value) {
+        if (value == null) {
+            return -1;
+        }
+        if (value instanceof Number) {
+            return ((Number) value).intValue();
+        }
+        try {
+            return Integer.parseInt(String.valueOf(value));
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+}

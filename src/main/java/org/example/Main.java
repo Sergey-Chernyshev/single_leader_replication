@@ -1,17 +1,44 @@
 package org.example;
 
-//TIP To <b>Run</b> code, press <shortcut actionId="Run"/> or
-// click the <icon src="AllIcons.Actions.Execute"/> icon in the gutter.
-public class Main {
-    public static void main(String[] args) {
-        //TIP Press <shortcut actionId="ShowIntentionActions"/> with your caret at the highlighted text
-        // to see how IntelliJ IDEA suggests fixing it.
-        System.out.printf("Hello and welcome!");
+import org.example.benchmark.BenchmarkRunner;
+import org.example.cli.CliApp;
+import org.example.node.NodeApp;
 
-        for (int i = 1; i <= 5; i++) {
-            //TIP Press <shortcut actionId="Debug"/> to start debugging your code. We have set one <icon src="AllIcons.Debugger.Db_set_breakpoint"/> breakpoint
-            // for you, but you can always add more by pressing <shortcut actionId="ToggleLineBreakpoint"/>.
-            System.out.println("i = " + i);
+import java.util.Arrays;
+import java.util.Locale;
+import java.util.Map;
+import java.util.function.Consumer;
+
+public class Main {
+    private static final Map<String, Consumer<String[]>> MODE_HANDLERS = Map.of(
+            "cli", args -> new CliApp().run(args),
+            "node", args -> new NodeApp().run(args),
+            "benchmark", args -> new BenchmarkRunner().run(args)
+    );
+
+    public static void main(String[] args) {
+        if (args.length == 0) {
+            printUsage();
+            return;
         }
+
+        String mode = args[0].toLowerCase(Locale.ROOT);
+        String[] modeArgs = Arrays.copyOfRange(args, 1, args.length);
+
+        Consumer<String[]> handler = MODE_HANDLERS.get(mode);
+        if (handler == null) {
+            System.out.println("Unknown mode: " + mode);
+            printUsage();
+            return;
+        }
+
+        handler.accept(modeArgs);
+    }
+
+    private static void printUsage() {
+        System.out.println("Usage:");
+        System.out.println("  java -jar app.jar node [options]");
+        System.out.println("  java -jar app.jar cli [options]");
+        System.out.println("  java -jar app.jar benchmark [options]");
     }
 }

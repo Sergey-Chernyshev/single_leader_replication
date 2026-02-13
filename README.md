@@ -1,5 +1,76 @@
 # Домашнее задание №2: Single‑Leader репликация
 
+## Реализация в этом репозитории (быстрый старт)
+
+### Требования
+
+- JDK 17+
+- Gradle Wrapper (`./gradlew`, уже в репозитории)
+
+### Сборка
+
+```bash
+./gradlew test
+```
+
+### Запуск узлов (Node)
+
+```bash
+./gradlew bootRun --args='node --nodeId n1 --host 127.0.0.1 --port 8001 --leaderId n1'
+./gradlew bootRun --args='node --nodeId n2 --host 127.0.0.1 --port 8002 --leaderId n1'
+./gradlew bootRun --args='node --nodeId n3 --host 127.0.0.1 --port 8003 --leaderId n1'
+```
+
+### Запуск CLI / Cluster Controller
+
+Интерактивный REPL:
+
+```bash
+./gradlew bootRun --args='cli'
+```
+
+Примеры команд в CLI:
+
+```text
+addNode n1 127.0.0.1 8001
+addNode n2 127.0.0.1 8002
+addNode n3 127.0.0.1 8003
+setLeader n1
+setReplication async
+setRF 3
+put key value --target n1
+get key --target n2
+dump --target n1
+```
+
+### Семантика записи на follower
+
+В этой реализации запись на follower **не проксируется**: follower возвращает
+`ERROR NOT_LEADER` и `leaderNodeId`.
+
+### Протокол (кратко)
+
+- Транспорт: TCP, один JSON на строку (JSON Lines).
+- Клиентские типы: `CLIENT_PUT`, `CLIENT_GET`, `CLIENT_DUMP`.
+- Служебные типы: `CLUSTER_UPDATE`, `REPL_PUT`, `REPL_ACK`.
+- Ответ: `requestId`, `status=OK|ERROR`, `errorCode`, `errorMessage`, опционально `leaderNodeId`.
+
+### Бенчмарки
+
+Одиночный прогон:
+
+```bash
+./gradlew bootRun --args='benchmark --nodes n1=127.0.0.1:8001,n2=127.0.0.1:8002,n3=127.0.0.1:8003 --leader n1 --mode sync --rf 3 --threads 16 --putRatio 0.8 --totalOps 20000 --output benchmarks/results.csv'
+```
+
+Обязательная матрица (18 сценариев: sync/async по RF + сравнение async/semi-sync/sync при RF=3):
+
+```bash
+./gradlew bootRun --args='benchmark --nodes n1=127.0.0.1:8001,n2=127.0.0.1:8002,n3=127.0.0.1:8003 --leader n1 --requiredMatrix true --threads 16 --totalOps 20000 --output benchmarks/results.csv'
+```
+
+---
+
 **Дедлайн:** 1 неделя с момента выдачи
 
 **Максимальный балл:** 10 (8 — функциональность, 2 — качество кода)

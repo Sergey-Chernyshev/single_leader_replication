@@ -49,6 +49,35 @@ public class ReplicationRpcClient {
         }
     }
 
+    public boolean sendMultiLeaderReplicationPut(
+            NodeEndpoint target,
+            ProtocolMessages.ReplicationEvent event,
+            String sourceNodeId
+    ) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("requestId", event.operationId());
+        payload.put("type", MessageType.REPL_PUT.name());
+        payload.put("operationId", event.operationId());
+        payload.put("originNodeId", event.originNodeId());
+        payload.put("sourceNodeId", sourceNodeId);
+        payload.put("operationType", event.operationType().name());
+        payload.put("key", event.key());
+        payload.put("value", event.value());
+        if (event.version() != null) {
+            Map<String, Object> version = new LinkedHashMap<>();
+            version.put("lamport", event.version().lamport());
+            version.put("nodeId", event.version().nodeId());
+            payload.put("version", version);
+        }
+
+        try {
+            ProtocolMessages.NodeResponse response = exchange(target, payload);
+            return response.status() == ResponseStatus.OK;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
     private ProtocolMessages.NodeResponse exchange(NodeEndpoint target, Object payload) throws IOException {
         try (Socket socket = new Socket()) {
             socket.connect(new InetSocketAddress(target.host(), target.port()), connectTimeoutMs);

@@ -16,10 +16,14 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import org.example.protocol.ProtocolConstants;
 
 public class CliApp {
     private final ClusterState clusterState = new ClusterState();
@@ -99,6 +103,21 @@ public class CliApp {
             case "dump":
                 dump(tokens);
                 return true;
+            case "setmode":
+                setMode(tokens);
+                return true;
+            case "settopology":
+                setTopology(tokens);
+                return true;
+            case "setstarcenter":
+                setStarCenter(tokens);
+                return true;
+            case "getall":
+                getAll(tokens);
+                return true;
+            case "clusterdump":
+                clusterDump();
+                return true;
             default:
                 System.out.println("Unknown command: " + tokens.get(0));
                 printHelp();
@@ -154,12 +173,26 @@ public class CliApp {
             System.out.println("No nodes in cluster.");
             return;
         }
+        ClusterConfig config = clusterState.getClusterConfig();
         String leaderNodeId = clusterState.getLeaderNodeId();
+        boolean isMulti = config != null && config.mode() == ProtocolConstants.ClusterMode.MULTI;
+        Set<String> multiLeaders = isMulti && config.leaderNodeIds() != null ? config.leaderNodeIds() : Set.of();
+
         System.out.println("Cluster nodes:");
         for (Map.Entry<String, NodeEndpoint> entry : members.entrySet()) {
             NodeEndpoint endpoint = entry.getValue();
-            String mark = entry.getKey().equals(leaderNodeId) ? " [leader]" : "";
+            String mark = "";
+            if (isMulti) {
+                mark = multiLeaders.contains(entry.getKey()) ? " [leader]" : " [follower]";
+            } else {
+                mark = entry.getKey().equals(leaderNodeId) ? " [leader]" : "";
+            }
             System.out.printf("- %s %s:%d%s%n", endpoint.nodeId(), endpoint.host(), endpoint.port(), mark);
+        }
+
+        if (isMulti) {
+            System.out.println("Mode: MULTI, Topology: " + config.topology()
+                    + (config.starCenterId() != null ? ", Star center: " + config.starCenterId() : ""));
         }
     }
 
@@ -328,6 +361,148 @@ public class CliApp {
         sendAndPrint(endpoint, request);
     }
 
+    private void setMode(List<String> tokens) {
+        if (tokens.size() != 2) {
+            System.out.println("Usage: setMode single|multi");
+            return;
+        }
+        String rawMode = tokens.get(1).toUpperCase();
+        ProtocolConstants.ClusterMode mode;
+        try {
+            mode = ProtocolConstants.ClusterMode.valueOf(rawMode);
+        } catch (IllegalArgumentException e) {
+            System.out.println("Unknown mode: " + tokens.get(1) + ". Use single or multi.");
+            return;
+        }
+
+        ClusterConfig current = clusterState.getClusterConfig();
+        ClusterConfig updated = current.withMode(mode);
+
+        if (mode == ProtocolConstants.ClusterMode.MULTI && updated.leaderNodeIds().isEmpty()) {
+            List<String> allNodes = new ArrayList<>(clusterState.getMembersSnapshot().keySet());
+            Collections.sort(allNodes);
+            Set<String> leaders = new LinkedHashSet<>();
+            for (int i = 0; i < Math.min(4, allNodes.size()); i++) {
+                leaders.add(allNodes.get(i));
+            }
+            updated = updated.withLeaderNodeIds(leaders);
+            if (updated.topology() == null) {
+                updated = updated.withTopology(ProtocolConstants.Topology.MESH);
+            }
+        }
+
+        clusterState.setClusterConfig(updated);
+        broadcastClusterUpdate();
+        System.out.println("Mode set to: " + mode);
+        if (mode == ProtocolConstants.ClusterMode.MULTI) {
+            System.out.println("Leaders: " + updated.leaderNodeIds());
+        }
+    }
+
+    private void setTopology(List<String> tokens) {
+        if (tokens.size() != 2) {
+            System.out.println("Usage: setTopology mesh|ring|star");
+            return;
+        }
+        String rawTopology = tokens.get(1).toUpperCase();
+        ProtocolConstants.Topology topology;
+        try {
+            topology = ProtocolConstants.Topology.valueOf(rawTopology);
+        } catch (IllegalArgumentException e) {
+            System.out.println("Unknown topology: " + tokens.get(1));
+            return;
+        }
+
+        ClusterConfig current = clusterState.getClusterConfig();
+        clusterState.setClusterConfig(current.withTopology(topology));
+        broadcastClusterUpdate();
+        System.out.println("Topology set to: " + topology);
+    }
+
+    private void setStarCenter(List<String> tokens) {
+        if (tokens.size() != 2) {
+            System.out.println("Usage: setStarCenter <nodeId>");
+            return;
+        }
+        String centerId = tokens.get(1);
+        if (!clusterState.hasNode(centerId)) {
+            System.out.println("Unknown node: " + centerId);
+            return;
+        }
+        ClusterConfig current = clusterState.getClusterConfig();
+        clusterState.setClusterConfig(current.withStarCenter(centerId));
+        broadcastClusterUpdate();
+        System.out.println("Star center set to: " + centerId);
+    }
+
+    private void getAll(List<String> tokens) {
+        if (tokens.size() < 2) {
+            System.out.println("Usage: getAll <key>");
+            return;
+        }
+        String key = tokens.get(1);
+        Map<String, NodeEndpoint> members = clusterState.getMembersSnapshot();
+        if (members.isEmpty()) {
+            System.out.println("No nodes in cluster.");
+            return;
+        }
+
+        System.out.println("getAll key=" + key + ":");
+        for (Map.Entry<String, NodeEndpoint> entry : members.entrySet()) {
+            NodeEndpoint endpoint = entry.getValue();
+            try {
+                ProtocolMessages.ClientRequest request = new ProtocolMessages.ClientRequest(
+                        UUID.randomUUID().toString(), "cli", MessageType.CLIENT_GET, key, null
+                );
+                ProtocolMessages.NodeResponse response = nodeClient.sendClientRequest(endpoint, request);
+                if (response.versionedPayload() != null && response.versionedPayload().containsKey(key)) {
+                    Map<String, Object> vInfo = response.versionedPayload().get(key);
+                    System.out.printf("  %s: value=%s lamport=%s nodeId=%s%n",
+                            entry.getKey(), vInfo.get("value"), vInfo.get("lamport"), vInfo.get("nodeId"));
+                } else {
+                    System.out.printf("  %s: value=%s%n", entry.getKey(),
+                            response.value() != null ? response.value() : "<null>");
+                }
+            } catch (IOException e) {
+                System.out.printf("  %s: ERROR %s%n", entry.getKey(), e.getMessage());
+            }
+        }
+    }
+
+    private void clusterDump() {
+        Map<String, NodeEndpoint> members = clusterState.getMembersSnapshot();
+        if (members.isEmpty()) {
+            System.out.println("No nodes in cluster.");
+            return;
+        }
+
+        System.out.println("clusterDump:");
+        for (Map.Entry<String, NodeEndpoint> entry : members.entrySet()) {
+            NodeEndpoint endpoint = entry.getValue();
+            try {
+                ProtocolMessages.ClientRequest request = ProtocolMessages.ClientRequest.dump(
+                        UUID.randomUUID().toString(), "cli"
+                );
+                ProtocolMessages.NodeResponse response = nodeClient.sendClientRequest(endpoint, request);
+                System.out.printf("  %s:", entry.getKey());
+                if (response.versionedPayload() != null && !response.versionedPayload().isEmpty()) {
+                    for (var kv : response.versionedPayload().entrySet()) {
+                        System.out.printf(" %s=%s(L:%s,N:%s)",
+                                kv.getKey(), kv.getValue().get("value"),
+                                kv.getValue().get("lamport"), kv.getValue().get("nodeId"));
+                    }
+                } else if (response.payload() != null && !response.payload().isEmpty()) {
+                    System.out.print(" " + response.payload());
+                } else {
+                    System.out.print(" <empty>");
+                }
+                System.out.println();
+            } catch (IOException e) {
+                System.out.printf("  %s: ERROR %s%n", entry.getKey(), e.getMessage());
+            }
+        }
+    }
+
     private void sendAndPrint(NodeEndpoint endpoint, ProtocolMessages.ClientRequest request) {
         try {
             ProtocolMessages.NodeResponse response = nodeClient.sendClientRequest(endpoint, request);
@@ -405,19 +580,26 @@ public class CliApp {
 
     private void broadcastClusterUpdate() {
         Map<String, NodeEndpoint> members = clusterState.getMembersSnapshot();
-        if (members.isEmpty()) {
-            return;
+        if (members.isEmpty()) return;
+
+        ClusterConfig config = clusterState.getClusterConfig();
+        String leaderNodeId = clusterState.getLeaderNodeId();
+        if (config.mode() == ProtocolConstants.ClusterMode.MULTI && config.leaderNodeIds() != null
+                && !config.leaderNodeIds().isEmpty()) {
+            leaderNodeId = config.leaderNodeIds().iterator().next();
+        }
+        if (leaderNodeId == null && !members.isEmpty()) {
+            leaderNodeId = members.keySet().iterator().next();
         }
 
-        ProtocolMessages.ClusterUpdate update = new ProtocolMessages.ClusterUpdate(
-                clusterState.getLeaderNodeId(),
-                members,
-                clusterState.getClusterConfig()
-        );
-        Optional<ValidationError> validationError = ProtocolValidator.validateClusterUpdate(update);
-        if (validationError.isPresent()) {
-            System.out.println("CLUSTER_UPDATE validation error: " + validationError.get().message());
-            return;
+        ProtocolMessages.ClusterUpdate update = new ProtocolMessages.ClusterUpdate(leaderNodeId, members, config);
+
+        if (config.mode() != ProtocolConstants.ClusterMode.MULTI) {
+            Optional<ValidationError> validationError = ProtocolValidator.validateClusterUpdate(update);
+            if (validationError.isPresent()) {
+                System.out.println("CLUSTER_UPDATE validation error: " + validationError.get().message());
+                return;
+            }
         }
 
         for (NodeEndpoint endpoint : members.values()) {
@@ -425,12 +607,8 @@ public class CliApp {
             try {
                 ProtocolMessages.NodeResponse response = nodeClient.sendClusterUpdate(endpoint, requestId, update);
                 if (response.status() != ResponseStatus.OK) {
-                    System.out.printf(
-                            "CLUSTER_UPDATE failed for %s: %s %s%n",
-                            endpoint.nodeId(),
-                            response.errorCode(),
-                            response.errorMessage()
-                    );
+                    System.out.printf("CLUSTER_UPDATE failed for %s: %s %s%n",
+                            endpoint.nodeId(), response.errorCode(), response.errorMessage());
                 }
             } catch (IOException e) {
                 System.out.printf("CLUSTER_UPDATE delivery failed for %s: %s%n", endpoint.nodeId(), e.getMessage());
@@ -534,6 +712,11 @@ public class CliApp {
         System.out.println("  put <key> <value> [--target <nodeId>] [--client <clientId>]");
         System.out.println("  get <key> [--target <nodeId>] [--client <clientId>]");
         System.out.println("  dump [--target <nodeId>] [--client <clientId>]");
+        System.out.println("  setMode single|multi");
+        System.out.println("  setTopology mesh|ring|star");
+        System.out.println("  setStarCenter <nodeId>");
+        System.out.println("  getAll <key>");
+        System.out.println("  clusterDump");
         System.out.println("  help");
         System.out.println("  exit");
     }

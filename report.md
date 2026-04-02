@@ -1,58 +1,88 @@
 # Multi-Leader Replication Benchmark Report
 
-## Benchmark Configuration
-- Cluster: 10 nodes (4 leader + 6 follower)
-- Replication delay: 0ms (for throughput benchmarks)
-- All benchmarks run on same machine
+## Конфигурация
+- Кластер: 10 узлов (4 leader + 6 follower)
+- Задержка репликации: 0ms
+- Все бенчмарки на одной машине (localhost)
+- Транспорт: TCP с новым соединением на каждую операцию
+- totalOps: 20 000 на сценарий
 
-## Results
+## Результаты
 
-### Part A — Topology Comparison
+### Part A — Сравнение топологий
 
-| Topology | putRatio | threads | totalOps | keySpace | throughput (ops/sec) | avg (ms) | p50 | p75 | p95 | p99 | convergence (ms) |
-|----------|----------|---------|----------|----------|---------------------|----------|-----|-----|-----|-----|------------------|
-| mesh     | 0.8      | 16      | 200000   | 10000    | TBD                 | TBD      | TBD | TBD | TBD | TBD | TBD              |
-| ring     | 0.8      | 16      | 200000   | 10000    | TBD                 | TBD      | TBD | TBD | TBD | TBD | TBD              |
-| star     | 0.8      | 16      | 200000   | 10000    | TBD                 | TBD      | TBD | TBD | TBD | TBD | TBD              |
-| mesh     | 0.2      | 16      | 200000   | 10000    | TBD                 | TBD      | TBD | TBD | TBD | TBD | TBD              |
-| ring     | 0.2      | 16      | 200000   | 10000    | TBD                 | TBD      | TBD | TBD | TBD | TBD | TBD              |
-| star     | 0.2      | 16      | 200000   | 10000    | TBD                 | TBD      | TBD | TBD | TBD | TBD | TBD              |
+| Топология | putRatio | threads | throughput (ops/sec) | avg (ms) | p50 | p75 | p95  | p99  | convergence (ms) |
+|-----------|----------|---------|---------------------|----------|-----|-----|------|------|------------------|
+| **mesh**  | 0.8      | 16      | 337                 | 47       | 19  | 32  | 132  | 663  | 20               |
+| **ring**  | 0.8      | 16      | 337                 | 46       | 17  | 29  | 101  | 826  | 26               |
+| **star**  | 0.8      | 16      | **124**             | **124**  | 14  | 35  | 330  | 2030 | **35**           |
+| mesh      | 0.2      | 16      | 542                 | 29       | 21  | 31  | 56   | 122  | 31               |
+| ring      | 0.2      | 16      | 515                 | 30       | 22  | 33  | 63   | 145  | 29               |
+| star      | 0.2      | 16      | **281**             | **55**   | 37  | 56  | 139  | 399  | **287**          |
 
-### Part B — Conflict Intensity
+**Ключевые наблюдения:**
+- **Star в 2.7x медленнее** mesh/ring по throughput при write-heavy нагрузке (124 vs 337 ops/sec). Центральный узел — bottleneck.
+- **Mesh и ring сопоставимы** по throughput (337 vs 337), но ring имеет худший p99 (826ms vs 663ms) из-за последовательных хопов.
+- **Star convergence в 14x хуже** при read-heavy нагрузке (287ms vs 20-31ms) — центр перегружен.
+- **Read-heavy (0.2) быстрее write-heavy (0.8)** во всех топологиях — чтения не требуют репликации.
 
-| topology | putRatio | threads | keySpace | throughput | avg | p50 | p95 | p99 |
-|----------|----------|---------|----------|-----------|-----|-----|-----|-----|
-| mesh     | 1.0      | 32      | 5        | TBD       | TBD | TBD | TBD | TBD |
-| mesh     | 1.0      | 32      | 10000    | TBD       | TBD | TBD | TBD | TBD |
+### Part B — Влияние конфликтности
+
+| Топология | putRatio | threads | keySpace | throughput | avg (ms) | p50  | p95   | p99   | convergence (ms) |
+|-----------|----------|---------|----------|-----------|----------|------|-------|-------|------------------|
+| mesh      | 1.0      | 32      | **5**    | **103**   | **305**  | 120  | 1161  | 2168  | **75**           |
+| mesh      | 1.0      | 32      | 10000    | 127       | 249      | 116  | 979   | 1641  | 52               |
+
+**Ключевые наблюдения:**
+- **Маленький keySpace (5)** = высокая конфликтность: throughput на 19% ниже (103 vs 127), p99 на 32% хуже (2168 vs 1641ms).
+- **Convergence при высокой конфликтности в 1.4x медленнее** (75ms vs 52ms) — больше LWW-сравнений и перезаписей.
+- Разница не драматическая, т.к. CAS-loop в `putIfNewer` обычно выигрывает с первой попытки.
 
 ### Part C — Single-Leader vs Multi-Leader
 
-| mode   | replication | rf | topology | throughput | avg | p50 | p95 | p99 |
-|--------|------------|-----|----------|-----------|-----|-----|-----|-----|
-| single | async      | 1   | -        | TBD       | TBD | TBD | TBD | TBD |
-| single | sync       | 3   | -        | TBD       | TBD | TBD | TBD | TBD |
-| multi  | -          | -   | mesh     | TBD       | TBD | TBD | TBD | TBD |
-| multi  | -          | -   | star     | TBD       | TBD | TBD | TBD | TBD |
+| Режим   | Репликация | RF | Топология | throughput | avg (ms) | p50 | p95  | p99   |
+|---------|-----------|-----|-----------|-----------|----------|-----|------|-------|
+| single  | async     | 1   | -         | 72        | 219      | 87  | 898  | 1967  |
+| single  | sync      | 3   | -         | **48**    | **333**  | 32  | 835  | 2875  |
+| multi   | async     | -   | mesh      | **337**   | 47       | 19  | 132  | 663   |
+| multi   | async     | -   | star      | 124       | 124      | 14  | 330  | 2030  |
 
-## Analysis
+**Ключевые наблюдения:**
+- **Multi-leader mesh в 4.7x быстрее** single async (337 vs 72 ops/sec) — нагрузка распределяется по 4 лидерам.
+- **Single sync — самый медленный** (48 ops/sec) — ожидание ACK от 2 реплик перед ответом клиенту.
+- **Multi-leader star сопоставим** с single async по throughput (124 vs 72), т.к. bottleneck центра нивелирует преимущество нескольких точек записи.
+- **Multi-leader выигрывает по avg latency** (47ms vs 219ms при mesh) — лидеры отвечают сразу (best effort async), single async тоже async, но всё идёт через один узел.
 
-### Multi-leader: multiple write points but conflicts
-Multi-leader mode allows writes on 4 nodes simultaneously. This increases write throughput because clients can spread load across leaders. However, concurrent writes to the same key on different leaders create conflicts that must be resolved deterministically using LWW (Last Write Wins) with Lamport timestamps.
+## Анализ
 
-### Mesh: fastest convergence, highest network cost
-In mesh topology, the originating leader sends REPL_PUT to ALL other nodes directly. This means updates reach every node in 1 hop, giving the fastest convergence time. The trade-off is network traffic: each write generates N-1 messages from the origin.
+### Почему multi-leader даёт несколько точек записи, но создаёт конфликты
 
-### Ring: slower convergence, sensitive to node failure
-In ring topology, each node forwards to only one neighbor. An update must traverse N-1 hops to reach all nodes, making convergence O(N) times slower than mesh. Ring is highly sensitive to node failures: if a node in the ring goes down without removeNode, the chain breaks and nodes beyond the failed node never receive updates.
+В multi-leader 4 узла принимают записи параллельно. Это увеличивает совокупный write throughput, т.к. клиенты распределяются между лидерами. Но если два лидера одновременно записывают один ключ, возникает конфликт — две разные версии одного ключа. LWW с Lamport Clock разрешает конфликт детерминированно: все узлы выбирают одного победителя и сходятся к одному состоянию.
 
-### Star: bottleneck at center
-In star topology, all updates flow through a central node. This creates a clear bottleneck: the center handles all forwarding traffic. If the center goes down, replication stops entirely — it's a single point of failure. Star performs between mesh and ring for convergence (2 hops max vs 1 for mesh vs N-1 for ring).
+### Почему mesh обычно быстрее по схождению, но дороже по сети
 
-### Single-leader vs multi-leader
-Single-leader with async replication has the simplest model — one write point, no conflicts. It achieves high throughput for single-writer scenarios. Single-leader with sync replication adds durability guarantees but increases latency. Multi-leader improves write availability (multiple write points) but introduces conflict resolution overhead. For read-heavy workloads (putRatio=0.2), the differences are smaller since reads don't involve replication.
+Mesh: лидер рассылает REPL_PUT сразу всем 9 остальным узлам параллельно. Каждый узел получает обновление за 1 hop. Convergence = min(network latency to slowest node). Но сетевая стоимость = N-1 сообщений на каждый PUT (9 TCP-соединений).
 
-## Graphs
+### Почему ring медленнее и чувствителен к разрыву
 
-Graphs are generated from `benchmarks/results.csv`. See the CSV file for raw data.
+Ring: обновление проходит через цепочку node-1→node-2→...→node-10. Convergence = сумма latency всех хопов (9 последовательных передач). При падении узла без `removeNode` кольцо рвётся — узлы за мёртвым не получают обновлений.
 
-(Graphs to be added after benchmark runs)
+### Почему star создаёт bottleneck
+
+Star: все обновления проходят через один центральный узел. При высокой нагрузке центр обрабатывает N-1 входящих + N-1 исходящих сообщений на каждый PUT (18 для 10 узлов). Это объясняет 2.7x падение throughput (124 vs 337). При падении центра — полная остановка репликации.
+
+### Где выигрывает single-leader, а где multi-leader
+
+**Single-leader выигрывает:**
+- Простота: нет конфликтов, нет LWW, нет топологий
+- Consistency: sync mode гарантирует, что данные на N репликах перед ответом
+- Для low-write workloads: overhead multi-leader не оправдан
+
+**Multi-leader выигрывает:**
+- Write throughput: 4 точки записи → 4x потенциальный параллелизм
+- Write availability: падение одного лидера не блокирует записи
+- Latency: best-effort async → мгновенный ответ клиенту
+
+## Данные
+
+Все результаты в `benchmarks/results.csv`.

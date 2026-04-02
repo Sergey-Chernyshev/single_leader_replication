@@ -1,89 +1,58 @@
-# Report: Single-Leader Replication
+# Multi-Leader Replication Benchmark Report
 
-## Конфигурация стенда
+## Benchmark Configuration
+- Cluster: 10 nodes (4 leader + 6 follower)
+- Replication delay: 0ms (for throughput benchmarks)
+- All benchmarks run on same machine
 
-- Язык/рантайм: Java 17+
-- Размер кластера: 3 узла (`n1`, `n2`, `n3`)
-- Режим бенчмарков: `threads=2`, `totalOps=1000`
-- Репликационная задержка для бенчмарков: `0`
-- Источник результатов: `benchmarks/results_stable.csv`
+## Results
 
-## Как воспроизвести результаты
+### Part A — Topology Comparison
 
-Запуск отдельных сценариев и запись в стабильный CSV:
+| Topology | putRatio | threads | totalOps | keySpace | throughput (ops/sec) | avg (ms) | p50 | p75 | p95 | p99 | convergence (ms) |
+|----------|----------|---------|----------|----------|---------------------|----------|-----|-----|-----|-----|------------------|
+| mesh     | 0.8      | 16      | 200000   | 10000    | TBD                 | TBD      | TBD | TBD | TBD | TBD | TBD              |
+| ring     | 0.8      | 16      | 200000   | 10000    | TBD                 | TBD      | TBD | TBD | TBD | TBD | TBD              |
+| star     | 0.8      | 16      | 200000   | 10000    | TBD                 | TBD      | TBD | TBD | TBD | TBD | TBD              |
+| mesh     | 0.2      | 16      | 200000   | 10000    | TBD                 | TBD      | TBD | TBD | TBD | TBD | TBD              |
+| ring     | 0.2      | 16      | 200000   | 10000    | TBD                 | TBD      | TBD | TBD | TBD | TBD | TBD              |
+| star     | 0.2      | 16      | 200000   | 10000    | TBD                 | TBD      | TBD | TBD | TBD | TBD | TBD              |
 
-```bash
-NODES='n1=127.0.0.1:8001,n2=127.0.0.1:8002,n3=127.0.0.1:8003'
-OUT='benchmarks/results_stable.csv'
+### Part B — Conflict Intensity
 
-./gradlew --console=plain bootRun --args="benchmark --nodes $NODES --leader n1 --mode sync --rf 1 --threads 2 --putRatio 0.8 --totalOps 1000 --output $OUT"
-```
+| topology | putRatio | threads | keySpace | throughput | avg | p50 | p95 | p99 |
+|----------|----------|---------|----------|-----------|-----|-----|-----|-----|
+| mesh     | 1.0      | 32      | 5        | TBD       | TBD | TBD | TBD | TBD |
+| mesh     | 1.0      | 32      | 10000    | TBD       | TBD | TBD | TBD | TBD |
 
-Построение графиков:
+### Part C — Single-Leader vs Multi-Leader
 
-```bash
-python benchmarks/plot_results.py
-```
+| mode   | replication | rf | topology | throughput | avg | p50 | p95 | p99 |
+|--------|------------|-----|----------|-----------|-----|-----|-----|-----|
+| single | async      | 1   | -        | TBD       | TBD | TBD | TBD | TBD |
+| single | sync       | 3   | -        | TBD       | TBD | TBD | TBD | TBD |
+| multi  | -          | -   | mesh     | TBD       | TBD | TBD | TBD | TBD |
+| multi  | -          | -   | star     | TBD       | TBD | TBD | TBD | TBD |
 
-## Графики И Интерпретация
+## Analysis
 
-### 1) Throughput по режимам при RF=3 (write-heavy, putRatio=0.8)
+### Multi-leader: multiple write points but conflicts
+Multi-leader mode allows writes on 4 nodes simultaneously. This increases write throughput because clients can spread load across leaders. However, concurrent writes to the same key on different leaders create conflicts that must be resolved deterministically using LWW (Last Write Wins) with Lamport timestamps.
 
-![Throughput RF3 Write Heavy](benchmarks/plots/throughput_mode_rf3_pr0_8.png)
+### Mesh: fastest convergence, highest network cost
+In mesh topology, the originating leader sends REPL_PUT to ALL other nodes directly. This means updates reach every node in 1 hop, giving the fastest convergence time. The trade-off is network traffic: each write generates N-1 messages from the origin.
 
-Этот график сравнивает режимы репликации при преобладании записей. Видно ожидаемое соотношение: `ASYNC` быстрее `SEMI_SYNC`, а `SEMI_SYNC` быстрее `SYNC`, потому что у лидера меньше ожидания ACK в hot path.
+### Ring: slower convergence, sensitive to node failure
+In ring topology, each node forwards to only one neighbor. An update must traverse N-1 hops to reach all nodes, making convergence O(N) times slower than mesh. Ring is highly sensitive to node failures: if a node in the ring goes down without removeNode, the chain breaks and nodes beyond the failed node never receive updates.
 
-### 2) Throughput по режимам при RF=3 (read-heavy, putRatio=0.2)
+### Star: bottleneck at center
+In star topology, all updates flow through a central node. This creates a clear bottleneck: the center handles all forwarding traffic. If the center goes down, replication stops entirely — it's a single point of failure. Star performs between mesh and ring for convergence (2 hops max vs 1 for mesh vs N-1 for ring).
 
-![Throughput RF3 Read Heavy](benchmarks/plots/throughput_mode_rf3_pr0_2.png)
+### Single-leader vs multi-leader
+Single-leader with async replication has the simplest model — one write point, no conflicts. It achieves high throughput for single-writer scenarios. Single-leader with sync replication adds durability guarantees but increases latency. Multi-leader improves write availability (multiple write points) but introduces conflict resolution overhead. For read-heavy workloads (putRatio=0.2), the differences are smaller since reads don't involve replication.
 
-Этот график показывает, как режимы ведут себя при преобладании чтений. Разница между режимами меньше, чем в write-heavy, так как больше операций `GET`, которые не требуют репликационного подтверждения.
+## Graphs
 
-### 3) SYNC: Throughput в зависимости от RF
+Graphs are generated from `benchmarks/results.csv`. See the CSV file for raw data.
 
-![SYNC Throughput vs RF](benchmarks/plots/sync_throughputopssec_vs_rf.png)
-
-График показывает влияние `RF` только для `SYNC`. Для write-heavy производительность снижается при росте `RF`, так как нужно подтверждение от большего числа реплик.
-
-### 4) SYNC: Средняя задержка (avgMs) в зависимости от RF
-
-![SYNC Avg Latency vs RF](benchmarks/plots/sync_avgms_vs_rf.png)
-
-Этот график отражает среднюю задержку. При write-heavy `avgMs` выше, чем при read-heavy, потому что запись в `SYNC` блокируется ожиданием ACK.
-
-### 5) SYNC: Хвостовая задержка (p95Ms) в зависимости от RF
-
-![SYNC P95 vs RF](benchmarks/plots/sync_p95ms_vs_rf.png)
-
-График показывает поведение хвостовой задержки для `SYNC`. Это важно для оценки стабильности SLA: даже если среднее небольшое, p95 фиксирует “плохие” запросы.
-
-### 6) Средняя задержка по режимам при RF=3
-
-![Avg Latency by Mode RF3](benchmarks/plots/avgms_mode_rf3.png)
-
-Этот график сравнивает `avgMs` между `ASYNC`, `SEMI_SYNC`, `SYNC` при фиксированном `RF=3`. По write-heavy видно, что `ASYNC` минимизирует latency, `SEMI_SYNC` дает компромисс, `SYNC` дает самую высокую задержку.
-
-### 7) p95 задержка по режимам при RF=3
-
-![P95 Latency by Mode RF3](benchmarks/plots/p95ms_mode_rf3.png)
-
-Этот график сравнивает tail latency p95 между режимами. Он подтверждает, что строгие гарантии подтверждения (`SYNC`) увеличивают хвост задержек относительно `ASYNC`.
-
-### 8) p99 задержка по режимам при RF=3
-
-![P99 Latency by Mode RF3](benchmarks/plots/p99ms_mode_rf3.png)
-
-График p99 показывает самый “дальний хвост” задержек. Он нужен, чтобы оценить худшие запросы, которые не видны в среднем значении.
-
-### 9) Ошибки по режимам
-
-![Errors by Mode](benchmarks/plots/errors_by_mode.png)
-
-Этот график проверяет валидность прогона. Для стабильного набора данных `errorOps` по всем режимам близок к нулю, значит метрики throughput/latency можно интерпретировать как корректные.
-
-## Ключевые Выводы
-
-1. При `RF=3` и write-heavy (`putRatio=0.8`) режимы ранжируются по скорости как `ASYNC > SEMI_SYNC > SYNC`.
-2. При read-heavy (`putRatio=0.2`) разница между режимами уменьшается, так как большая часть операций не блокируется репликацией.
-3. `SEMI_SYNC` дает практический компромисс: лучше консистентность, чем у `ASYNC`, и ниже задержки, чем у `SYNC`.
-4. Нулевые `errorOps` подтверждают, что этот набор результатов пригоден для анализа.
+(Graphs to be added after benchmark runs)

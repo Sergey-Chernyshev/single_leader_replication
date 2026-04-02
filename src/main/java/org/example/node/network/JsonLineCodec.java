@@ -13,6 +13,7 @@ import org.example.protocol.model.ProtocolMessages;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 
 public class JsonLineCodec {
     private final ObjectMapper objectMapper = new ObjectMapper();
@@ -80,11 +81,22 @@ public class JsonLineCodec {
     public ProtocolMessages.ReplicationEvent toReplicationEvent(JsonNode root) {
         String operationId = readText(root, "operationId");
         String originNodeId = readText(root, "originNodeId");
+        String sourceNodeId = readText(root, "sourceNodeId");
         String rawOperationType = readText(root, "operationType");
         OperationType operationType = rawOperationType == null ? null : OperationType.valueOf(rawOperationType);
         String key = readText(root, "key");
         String value = readText(root, "value");
-        return new ProtocolMessages.ReplicationEvent(operationId, originNodeId, operationType, key, value);
+        ProtocolMessages.Version version = parseVersion(root.get("version"));
+        return new ProtocolMessages.ReplicationEvent(operationId, originNodeId, sourceNodeId, operationType, key, value, version);
+    }
+
+    private ProtocolMessages.Version parseVersion(JsonNode versionNode) {
+        if (versionNode == null || versionNode.isNull() || !versionNode.isObject()) {
+            return null;
+        }
+        long lamport = versionNode.has("lamport") ? versionNode.get("lamport").asLong(0) : 0;
+        String nodeId = readText(versionNode, "nodeId");
+        return new ProtocolMessages.Version(lamport, nodeId);
     }
 
     public ProtocolMessages.ReplicationAck toReplicationAck(JsonNode root) {
@@ -161,17 +173,46 @@ public class JsonLineCodec {
         int replicationDelayMinMs = readIntOrZero(clusterConfigNode, "replicationDelayMinMs");
         int replicationDelayMaxMs = readIntOrZero(clusterConfigNode, "replicationDelayMaxMs");
 
+        String rawClusterMode = readText(clusterConfigNode, "mode");
+        org.example.protocol.ProtocolConstants.ClusterMode clusterMode = null;
+        if (rawClusterMode != null && !rawClusterMode.isBlank()) {
+            try { clusterMode = org.example.protocol.ProtocolConstants.ClusterMode.valueOf(rawClusterMode); } catch (Exception ignored) {}
+        }
+
+        String rawTopology = readText(clusterConfigNode, "topology");
+        org.example.protocol.ProtocolConstants.Topology topology = null;
+        if (rawTopology != null && !rawTopology.isBlank()) {
+            try { topology = org.example.protocol.ProtocolConstants.Topology.valueOf(rawTopology); } catch (Exception ignored) {}
+        }
+
+        String starCenterId = readText(clusterConfigNode, "starCenterId");
+
+        Set<String> leaderNodeIds = parseStringSet(clusterConfigNode.get("leaderNodeIds"));
+
         return new ClusterConfig(
                 replicationMode,
                 replicationFactor,
                 semiSyncAcks,
                 replicationDelayMinMs,
                 replicationDelayMaxMs,
-                org.example.protocol.ProtocolConstants.ClusterMode.SINGLE,
-                org.example.protocol.ProtocolConstants.Topology.MESH,
-                null,
-                java.util.Set.of()
+                clusterMode,
+                topology,
+                starCenterId,
+                leaderNodeIds
         );
+    }
+
+    private Set<String> parseStringSet(JsonNode node) {
+        if (node == null || node.isNull() || !node.isArray()) {
+            return Set.of();
+        }
+        Set<String> result = new java.util.HashSet<>();
+        for (JsonNode element : node) {
+            if (element.isTextual()) {
+                result.add(element.asText());
+            }
+        }
+        return result;
     }
 
     private int readIntOrZero(JsonNode root, String fieldName) {

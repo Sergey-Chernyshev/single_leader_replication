@@ -76,14 +76,24 @@ public final class ProtocolValidator {
         if (update == null) {
             return invalid("CLUSTER_UPDATE payload is missing");
         }
-        if (isBlank(update.leaderNodeId())) {
-            return invalid("leaderNodeId is required");
-        }
-        if (update.members() == null || update.members().isEmpty()) {
-            return invalid("members must contain at least one node");
-        }
-        if (!update.members().containsKey(update.leaderNodeId())) {
-            return invalid("leaderNodeId must be present in members");
+
+        ClusterConfig config = update.clusterConfig();
+        if (config != null && config.mode() == ProtocolConstants.ClusterMode.MULTI) {
+            // In multi mode, leaderNodeId in ClusterUpdate is compat-only
+            if (update.members() == null || update.members().isEmpty()) {
+                return invalid("members must contain at least one node");
+            }
+        } else {
+            // Single mode: original validation
+            if (isBlank(update.leaderNodeId())) {
+                return invalid("leaderNodeId is required");
+            }
+            if (update.members() == null || update.members().isEmpty()) {
+                return invalid("members must contain at least one node");
+            }
+            if (!update.members().containsKey(update.leaderNodeId())) {
+                return invalid("leaderNodeId must be present in members");
+            }
         }
 
         return validateClusterConfig(update.clusterConfig(), update.members().size());
@@ -124,6 +134,31 @@ public final class ProtocolValidator {
             }
         }
 
+        if (config.mode() == ProtocolConstants.ClusterMode.MULTI) {
+            Optional<ValidationError> multiError = validateMultiLeaderConfig(config, clusterSize);
+            if (multiError.isPresent()) {
+                return multiError;
+            }
+        }
+
+        return Optional.empty();
+    }
+
+    public static Optional<ValidationError> validateMultiLeaderConfig(ClusterConfig config, int clusterSize) {
+        if (config.mode() != ProtocolConstants.ClusterMode.MULTI) {
+            return Optional.empty();
+        }
+        if (config.leaderNodeIds() == null || config.leaderNodeIds().isEmpty()) {
+            return invalid("leaderNodeIds must be set in multi mode");
+        }
+        if (config.topology() == null) {
+            return invalid("topology must be set in multi mode");
+        }
+        if (config.topology() == ProtocolConstants.Topology.STAR) {
+            if (isBlank(config.starCenterId())) {
+                return invalid("starCenterId is required for star topology");
+            }
+        }
         return Optional.empty();
     }
 

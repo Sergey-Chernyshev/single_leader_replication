@@ -2,15 +2,21 @@ package org.example.node;
 
 import org.example.cluster.ClusterState;
 import org.example.node.storage.KeyValueStore;
+import org.example.node.storage.VersionedKeyValueStore;
+import org.example.node.storage.VersionedValue;
+import org.example.protocol.ClusterConfig;
+import org.example.protocol.ProtocolConstants;
 import org.example.protocol.ProtocolConstants.ErrorCode;
 import org.example.protocol.ProtocolConstants.MessageType;
 import org.example.protocol.ProtocolConstants.OperationType;
 import org.example.protocol.ProtocolValidator;
 import org.example.protocol.ValidationError;
 import org.example.protocol.model.ProtocolMessages;
+import org.example.replication.MultiLeaderReplicationCoordinator;
 import org.example.replication.ReplicationCoordinator;
 
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ThreadLocalRandom;
@@ -27,6 +33,17 @@ public class NodeRequestHandler {
     private final ConcurrentMap<String, Long> seenOperationExpirations =
             new ConcurrentHashMap<String, Long>();
     private final AtomicInteger dedupCleanupTicker = new AtomicInteger();
+
+    private MultiLeaderReplicationCoordinator multiLeaderCoordinator;
+    private VersionedKeyValueStore versionedStore;
+
+    public void setMultiLeaderCoordinator(MultiLeaderReplicationCoordinator coordinator) {
+        this.multiLeaderCoordinator = coordinator;
+    }
+
+    public void setVersionedStore(VersionedKeyValueStore store) {
+        this.versionedStore = store;
+    }
 
     public NodeRequestHandler(
             String nodeId,
@@ -52,9 +69,40 @@ public class NodeRequestHandler {
             return handlePut(request);
         }
         if (type == MessageType.CLIENT_GET) {
+            if (isMultiMode() && versionedStore != null) {
+                VersionedValue vv = versionedStore.getVersioned(request.key());
+                if (vv == null) {
+                    return ProtocolMessages.NodeResponse.okWithValue(request.requestId(), null);
+                }
+                java.util.Map<String, java.util.Map<String, Object>> vPayload = new java.util.LinkedHashMap<>();
+                java.util.Map<String, Object> entry = new java.util.LinkedHashMap<>();
+                entry.put("value", vv.value());
+                entry.put("lamport", vv.lamport());
+                entry.put("nodeId", vv.nodeId());
+                vPayload.put(request.key(), entry);
+                return new ProtocolMessages.NodeResponse(request.requestId(),
+                        ProtocolConstants.ResponseStatus.OK, null, null, null,
+                        vv.value(), null, vPayload);
+            }
             return ProtocolMessages.NodeResponse.okWithValue(request.requestId(), keyValueStore.get(request.key()));
         }
         if (type == MessageType.CLIENT_DUMP) {
+            if (isMultiMode() && versionedStore != null) {
+                java.util.Map<String, VersionedValue> data = versionedStore.dumpVersioned();
+                java.util.Map<String, String> plainPayload = new java.util.HashMap<>();
+                java.util.Map<String, java.util.Map<String, Object>> vPayload = new java.util.LinkedHashMap<>();
+                for (var e : data.entrySet()) {
+                    plainPayload.put(e.getKey(), e.getValue().value());
+                    java.util.Map<String, Object> entry = new java.util.LinkedHashMap<>();
+                    entry.put("value", e.getValue().value());
+                    entry.put("lamport", e.getValue().lamport());
+                    entry.put("nodeId", e.getValue().nodeId());
+                    vPayload.put(e.getKey(), entry);
+                }
+                return new ProtocolMessages.NodeResponse(request.requestId(),
+                        ProtocolConstants.ResponseStatus.OK, null, null, null,
+                        null, java.util.Map.copyOf(plainPayload), vPayload);
+            }
             return ProtocolMessages.NodeResponse.okWithPayload(request.requestId(), keyValueStore.dump());
         }
 
@@ -65,12 +113,42 @@ public class NodeRequestHandler {
         );
     }
 
+    private boolean isMultiMode() {
+        ClusterConfig config = clusterState.getClusterConfig();
+        return config != null && config.mode() == ProtocolConstants.ClusterMode.MULTI;
+    }
+
     private ProtocolMessages.NodeResponse handlePut(ProtocolMessages.ClientRequest request) {
+        ClusterConfig config = clusterState.getClusterConfig();
+        boolean isMulti = config != null && config.mode() == ProtocolConstants.ClusterMode.MULTI;
+
+        if (isMulti) {
+            return handleMultiPut(request);
+        }
+
+        // Single-leader mode (original behaviour)
         if (!isLeaderNode()) {
             return ProtocolMessages.NodeResponse.notLeader(request.requestId(), clusterState.getLeaderNodeId());
         }
-
         return replicationCoordinator.handleClientPut(request, clusterState);
+    }
+
+    private ProtocolMessages.NodeResponse handleMultiPut(ProtocolMessages.ClientRequest request) {
+        ClusterConfig config = clusterState.getClusterConfig();
+        Set<String> leaders = config.leaderNodeIds();
+        if (leaders == null || !leaders.contains(nodeId)) {
+            // This is a follower — return NOT_LEADER_FOR_WRITE with a hint
+            String anyLeader = leaders != null && !leaders.isEmpty()
+                    ? leaders.iterator().next() : null;
+            return ProtocolMessages.NodeResponse.notLeaderForWrite(request.requestId(), anyLeader);
+        }
+
+        if (multiLeaderCoordinator == null) {
+            return ProtocolMessages.NodeResponse.error(request.requestId(),
+                    ErrorCode.BAD_REQUEST, "Multi-leader coordinator not initialized");
+        }
+
+        return multiLeaderCoordinator.handleClientPut(request);
     }
 
     public ProtocolMessages.NodeResponse handleClusterUpdate(String requestId, ProtocolMessages.ClusterUpdate update) {
@@ -99,6 +177,15 @@ public class NodeRequestHandler {
             return ProtocolMessages.NodeResponse.ok(requestId);
         }
 
+        ClusterConfig config = clusterState.getClusterConfig();
+        boolean isMulti = config != null && config.mode() == ProtocolConstants.ClusterMode.MULTI;
+
+        if (isMulti && multiLeaderCoordinator != null && event.version() != null) {
+            multiLeaderCoordinator.handleReplicationEvent(event);
+            return ProtocolMessages.NodeResponse.ok(requestId);
+        }
+
+        // Single-leader mode
         applyReplicationDelayIfConfigured();
         if (event.operationType() == OperationType.PUT) {
             keyValueStore.put(event.key(), event.value());

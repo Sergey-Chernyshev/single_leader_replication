@@ -4,9 +4,10 @@ import org.example.cluster.ClusterState;
 import org.example.cluster.NodeEndpoint;
 import org.example.node.network.JsonLineCodec;
 import org.example.node.network.NodeTcpServer;
-import org.example.node.storage.InMemoryKeyValueStore;
-import org.example.node.storage.KeyValueStore;
+import org.example.node.storage.LamportClock;
+import org.example.node.storage.VersionedKeyValueStore;
 import org.example.replication.DefaultReplicationCoordinator;
+import org.example.replication.MultiLeaderReplicationCoordinator;
 
 import java.net.BindException;
 import java.io.IOException;
@@ -18,26 +19,34 @@ public class NodeApp {
         ClusterState clusterState = new ClusterState();
         clusterState.addNode(new NodeEndpoint(config.nodeId(), config.host(), config.port()));
         clusterState.setLeaderNodeId(config.leaderNodeId());
-        KeyValueStore keyValueStore = new InMemoryKeyValueStore();
+        VersionedKeyValueStore versionedKeyValueStore = new VersionedKeyValueStore();
+        LamportClock lamportClock = new LamportClock();
         JsonLineCodec codec = new JsonLineCodec();
         DefaultReplicationCoordinator replicationCoordinator = new DefaultReplicationCoordinator(
                 config.nodeId(),
                 clusterState,
-                keyValueStore,
+                versionedKeyValueStore,
                 codec
+        );
+
+        MultiLeaderReplicationCoordinator multiLeaderCoordinator = new MultiLeaderReplicationCoordinator(
+                config.nodeId(), clusterState, versionedKeyValueStore, lamportClock, codec
         );
 
         NodeRequestHandler requestHandler = new NodeRequestHandler(
                 config.nodeId(),
                 clusterState,
-                keyValueStore,
+                versionedKeyValueStore,
                 replicationCoordinator
         );
+        requestHandler.setMultiLeaderCoordinator(multiLeaderCoordinator);
+        requestHandler.setVersionedStore(versionedKeyValueStore);
         NodeTcpServer tcpServer = new NodeTcpServer(config.host(), config.port(), codec, requestHandler);
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             tcpServer.stop();
             replicationCoordinator.shutdown();
+            multiLeaderCoordinator.shutdown();
         }));
 
         System.out.printf(

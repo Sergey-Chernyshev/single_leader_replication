@@ -154,11 +154,7 @@ public final class ProtocolValidator {
         if (config.topology() == null) {
             return invalid("topology must be set in multi mode");
         }
-        if (config.topology() == ProtocolConstants.Topology.STAR) {
-            if (isBlank(config.starCenterId())) {
-                return invalid("starCenterId is required for star topology");
-            }
-        }
+        // starCenterId is validated at usage time, not here — allows setTopology star before setStarCenter
         return Optional.empty();
     }
 

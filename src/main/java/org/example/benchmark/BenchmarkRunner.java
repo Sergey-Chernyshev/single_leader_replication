@@ -115,7 +115,11 @@ public class BenchmarkRunner {
                 benchmarkConfig.replicationFactor(),
                 benchmarkConfig.semiSyncAcks(),
                 0,
-                0
+                0,
+                org.example.protocol.ProtocolConstants.ClusterMode.SINGLE,
+                org.example.protocol.ProtocolConstants.Topology.MESH,
+                null,
+                java.util.Set.of()
         );
         Optional<ValidationError> configValidation = ProtocolValidator.validateClusterConfig(clusterConfig, nodes.size());
         if (configValidation.isPresent()) {

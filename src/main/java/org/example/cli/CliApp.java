@@ -193,13 +193,7 @@ public class CliApp {
         if (mode == ReplicationMode.SEMI_SYNC && semiSyncAcks == null) {
             semiSyncAcks = 1;
         }
-        ClusterConfig updated = new ClusterConfig(
-                mode,
-                current.replicationFactor(),
-                semiSyncAcks,
-                current.replicationDelayMinMs(),
-                current.replicationDelayMaxMs()
-        );
+        ClusterConfig updated = current.withReplicationMode(mode).withSemiSyncAcks(semiSyncAcks);
         if (!applyClusterConfig(updated)) {
             return;
         }
@@ -217,13 +211,7 @@ public class CliApp {
         }
 
         ClusterConfig current = clusterState.getClusterConfig();
-        ClusterConfig updated = new ClusterConfig(
-                current.replicationMode(),
-                rf,
-                current.semiSyncAcks(),
-                current.replicationDelayMinMs(),
-                current.replicationDelayMaxMs()
-        );
+        ClusterConfig updated = current.withReplicationFactor(rf);
         if (!applyClusterConfig(updated)) {
             return;
         }
@@ -241,13 +229,7 @@ public class CliApp {
         }
 
         ClusterConfig current = clusterState.getClusterConfig();
-        ClusterConfig updated = new ClusterConfig(
-                current.replicationMode(),
-                current.replicationFactor(),
-                acks,
-                current.replicationDelayMinMs(),
-                current.replicationDelayMaxMs()
-        );
+        ClusterConfig updated = current.withSemiSyncAcks(acks);
         if (!applyClusterConfig(updated)) {
             return;
         }
@@ -268,13 +250,7 @@ public class CliApp {
         }
 
         ClusterConfig current = clusterState.getClusterConfig();
-        ClusterConfig updated = new ClusterConfig(
-                current.replicationMode(),
-                current.replicationFactor(),
-                current.semiSyncAcks(),
-                min,
-                max
-        );
+        ClusterConfig updated = current.withDelays(min, max);
         if (!applyClusterConfig(updated)) {
             return;
         }

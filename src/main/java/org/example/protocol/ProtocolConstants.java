@@ -23,7 +23,22 @@ public final class ProtocolConstants {
         NOT_ENOUGH_REPLICAS,
         TIMEOUT,
         BAD_REQUEST,
-        UNKNOWN_NODE
+        UNKNOWN_NODE,
+        NOT_LEADER_FOR_WRITE,
+        INVALID_MODE,
+        INVALID_TOPOLOGY,
+        INVALID_CONFIG
+    }
+
+    public enum ClusterMode {
+        SINGLE,
+        MULTI
+    }
+
+    public enum Topology {
+        MESH,
+        RING,
+        STAR
     }
 
     public enum OperationType {

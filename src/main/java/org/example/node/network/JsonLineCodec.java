@@ -166,7 +166,11 @@ public class JsonLineCodec {
                 replicationFactor,
                 semiSyncAcks,
                 replicationDelayMinMs,
-                replicationDelayMaxMs
+                replicationDelayMaxMs,
+                org.example.protocol.ProtocolConstants.ClusterMode.SINGLE,
+                org.example.protocol.ProtocolConstants.Topology.MESH,
+                null,
+                java.util.Set.of()
         );
     }
 

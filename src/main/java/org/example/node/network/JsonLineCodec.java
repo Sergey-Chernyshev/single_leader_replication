@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.example.cluster.NodeEndpoint;
 import org.example.protocol.ClusterConfig;
+import org.example.protocol.ProtocolConstants;
 import org.example.protocol.ProtocolConstants.MessageType;
 import org.example.protocol.ProtocolConstants.OperationType;
 import org.example.protocol.ProtocolConstants.ReplicationMode;
@@ -107,8 +108,37 @@ public class JsonLineCodec {
 
     public ProtocolMessages.NodeResponse parseNodeResponse(String line) {
         try {
-            return objectMapper.readValue(line, ProtocolMessages.NodeResponse.class);
-        } catch (JsonProcessingException e) {
+            JsonNode root = parseTree(line);
+            String requestId = readText(root, "requestId");
+            String rawStatus = readText(root, "status");
+            ProtocolConstants.ResponseStatus status = rawStatus != null ?
+                    ProtocolConstants.ResponseStatus.valueOf(rawStatus) : null;
+            String rawErrorCode = readText(root, "errorCode");
+            ProtocolConstants.ErrorCode errorCode = null;
+            if (rawErrorCode != null && !rawErrorCode.isBlank()) {
+                try { errorCode = ProtocolConstants.ErrorCode.valueOf(rawErrorCode); } catch (Exception ignored) {}
+            }
+            String errorMessage = readText(root, "errorMessage");
+            String leaderNodeId = readText(root, "leaderNodeId");
+            String value = readText(root, "value");
+
+            Map<String, String> payload = null;
+            JsonNode payloadNode = root.get("payload");
+            if (payloadNode != null && !payloadNode.isNull() && payloadNode.isObject()) {
+                payload = objectMapper.convertValue(payloadNode,
+                        new TypeReference<Map<String, String>>() {});
+            }
+
+            Map<String, Map<String, Object>> versionedPayload = null;
+            JsonNode vpNode = root.get("versionedPayload");
+            if (vpNode != null && !vpNode.isNull() && vpNode.isObject()) {
+                versionedPayload = objectMapper.convertValue(vpNode,
+                        new TypeReference<Map<String, Map<String, Object>>>() {});
+            }
+
+            return new ProtocolMessages.NodeResponse(requestId, status, errorCode, errorMessage,
+                    leaderNodeId, value, payload, versionedPayload);
+        } catch (Exception e) {
             throw new IllegalArgumentException("Malformed node response payload", e);
         }
     }

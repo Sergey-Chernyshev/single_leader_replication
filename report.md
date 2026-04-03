@@ -83,6 +83,25 @@ Star: все обновления проходят через один цент�
 - Write availability: падение одного лидера не блокирует записи
 - Latency: best-effort async → мгновенный ответ клиенту
 
+## Графики
+
+### Part A: Throughput по топологиям
+![Part A Throughput](benchmarks/plots_hw3/part_a_throughput.png)
+
+### Part A: Latency по топологиям
+![Part A Latency](benchmarks/plots_hw3/part_a_latency.png)
+
+### Part A: Время схождения
+![Part A Convergence](benchmarks/plots_hw3/part_a_convergence.png)
+
+### Part B: Влияние конфликтности
+![Part B Conflict](benchmarks/plots_hw3/part_b_conflict.png)
+
+### Part C: Single-leader vs Multi-leader
+![Part C Comparison](benchmarks/plots_hw3/part_c_comparison.png)
+
 ## Данные
 
 Все результаты в `benchmarks/results.csv`.
+
+Для перегенерации графиков: `python3 benchmarks/plot_hw3.py`

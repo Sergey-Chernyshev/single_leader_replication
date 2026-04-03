@@ -174,6 +174,7 @@ public class NodeRequestHandler {
         }
 
         if (registerAndCheckDuplicate(event.operationId())) {
+            System.out.printf("[%s] REPL_PUT operationId=%s DUPLICATE — skipped%n", nodeId, event.operationId());
             return ProtocolMessages.NodeResponse.ok(requestId);
         }
 
@@ -189,6 +190,8 @@ public class NodeRequestHandler {
         applyReplicationDelayIfConfigured();
         if (event.operationType() == OperationType.PUT) {
             keyValueStore.put(event.key(), event.value());
+            System.out.printf("[%s] REPL_PUT (single) key=%s value=%s from=%s%n",
+                    nodeId, event.key(), event.value(), event.originNodeId());
             return ProtocolMessages.NodeResponse.ok(requestId);
         }
 

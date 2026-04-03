@@ -56,6 +56,8 @@ public class MultiLeaderReplicationCoordinator {
         ProtocolMessages.Version version = new ProtocolMessages.Version(lamport, nodeId);
         VersionedValue vv = new VersionedValue(request.value(), lamport, nodeId);
         versionedStore.putVersioned(request.key(), vv);
+        System.out.printf("[%s] LOCAL PUT key=%s value=%s version=(%d, %s)%n",
+                nodeId, request.key(), request.value(), lamport, nodeId);
 
         String operationId = UUID.randomUUID().toString();
         ProtocolMessages.ReplicationEvent event = new ProtocolMessages.ReplicationEvent(
@@ -83,7 +85,11 @@ public class MultiLeaderReplicationCoordinator {
         VersionedValue incoming = new VersionedValue(
                 event.value(), event.version().lamport(), event.version().nodeId()
         );
-        versionedStore.putIfNewer(event.key(), incoming);
+        boolean applied = versionedStore.putIfNewer(event.key(), incoming);
+        System.out.printf("[%s] REPL_PUT from=%s key=%s value=%s version=(%d, %s) %s%n",
+                nodeId, event.sourceNodeId(), event.key(), event.value(),
+                event.version().lamport(), event.version().nodeId(),
+                applied ? "APPLIED" : "IGNORED (older version)");
 
         // Forward per topology
         List<String> targets = topologyRouter.getReplicationTargets(
@@ -91,6 +97,7 @@ public class MultiLeaderReplicationCoordinator {
         );
 
         if (!targets.isEmpty()) {
+            System.out.printf("[%s] FORWARDING key=%s to=%s%n", nodeId, event.key(), targets);
             ProtocolMessages.ReplicationEvent forwarded = new ProtocolMessages.ReplicationEvent(
                     event.operationId(), event.originNodeId(), nodeId,
                     event.operationType(), event.key(), event.value(), event.version()

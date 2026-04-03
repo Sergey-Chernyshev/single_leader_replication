@@ -161,6 +161,111 @@ ERROR NOT_LEADER_FOR_WRITE (leader=node-1)
 
 ---
 
+## Готовые примеры (копировать в CLI)
+
+### Настройка кластера (5 узлов)
+```
+addNode node-1 127.0.0.1 7001
+addNode node-2 127.0.0.1 7002
+addNode node-3 127.0.0.1 7003
+addNode node-4 127.0.0.1 7004
+addNode node-5 127.0.0.1 7005
+setMode multi
+listNodes
+```
+
+### Настройка кластера (10 узлов)
+```
+addNode node-1 127.0.0.1 7001
+addNode node-2 127.0.0.1 7002
+addNode node-3 127.0.0.1 7003
+addNode node-4 127.0.0.1 7004
+addNode node-5 127.0.0.1 7005
+addNode node-6 127.0.0.1 7006
+addNode node-7 127.0.0.1 7007
+addNode node-8 127.0.0.1 7008
+addNode node-9 127.0.0.1 7009
+addNode node-10 127.0.0.1 7010
+setMode multi
+listNodes
+```
+
+### Запись и чтение
+```
+put mykey myvalue --target node-1
+get mykey --target node-1
+get mykey --target node-5
+getAll mykey
+```
+
+### Конфликт двух лидеров
+```
+setReplicationDelayMs 2000 2000
+put x valueA --target node-1
+put x valueB --target node-2
+getAll x
+```
+Подождать 3 секунды:
+```
+getAll x
+```
+
+### Stale read (задержка репликации)
+```
+setReplicationDelayMs 3000 3000
+put fresh hello --target node-1
+get fresh --target node-5
+```
+Подождать 4 секунды:
+```
+get fresh --target node-5
+```
+
+### Follower отклоняет запись
+```
+put test value --target node-5
+```
+
+### Переключение топологий
+```
+setTopology mesh
+put mesh_key mesh_val --target node-1
+getAll mesh_key
+
+setTopology ring
+put ring_key ring_val --target node-1
+getAll ring_key
+
+setTopology star
+setStarCenter node-3
+put star_key star_val --target node-1
+getAll star_key
+```
+
+### Просмотр всех данных
+```
+clusterDump
+dump --target node-1
+```
+
+### Single-leader режим (ДЗ2)
+```
+setMode single
+setLeader node-1
+setReplication async
+setRF 3
+put single_key single_val --target node-1
+get single_key --target node-2
+put fail value --target node-2
+```
+
+### Убрать задержку
+```
+setReplicationDelayMs 0 0
+```
+
+---
+
 ## Архитектура
 
 ```

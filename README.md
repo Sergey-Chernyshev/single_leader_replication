@@ -39,6 +39,16 @@ for i in 1 2 3 4 5; do $APP node --nodeId node-$i --port 700$i & done
 for i in $(seq 1 10); do $APP node --nodeId node-$i --port $((7000+i)) & done
 ```
 
+### Перезапуск узлов (сброс данных)
+
+Хранилище in-memory — при перезапуске данные очищаются.
+
+```bash
+pkill -f "single_leader_replication"
+sleep 2
+for i in 1 2 3 4 5; do $APP node --nodeId node-$i --port 700$i & done
+```
+
 ### 2. Запуск CLI
 
 ```bash

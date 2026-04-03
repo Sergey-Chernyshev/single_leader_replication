@@ -1,80 +1,317 @@
-# Single-Leader / Multi-Leader Replication
+# Distributed Key-Value Store: Single-Leader & Multi-Leader Replication
 
-Distributed key-value store with single-leader and multi-leader replication modes.
-
-## Build & Run
+## Сборка
 
 ```bash
 ./gradlew installDist
+```
+
+Исполняемый файл: `build/install/single_leader_replication/bin/single_leader_replication`
+
+Для удобства:
+```bash
 APP=build/install/single_leader_replication/bin/single_leader_replication
 ```
 
-### Start nodes
+---
+
+## Запуск
+
+### 1. Запуск узлов
+
+Каждый узел — отдельный процесс (отдельный терминал):
+
 ```bash
-$APP node --nodeId node-1 --port 9001
-$APP node --nodeId node-2 --port 9002
-# ... up to 10 nodes
+$APP node --nodeId node-1 --port 7001
+$APP node --nodeId node-2 --port 7002
+$APP node --nodeId node-3 --port 7003
+$APP node --nodeId node-4 --port 7004
+$APP node --nodeId node-5 --port 7005
 ```
 
-### CLI
+Или все сразу в фоне:
+```bash
+for i in 1 2 3 4 5; do $APP node --nodeId node-$i --port 700$i & done
+```
+
+Для 10 узлов (ДЗ3 требует 4 leader + 6 follower):
+```bash
+for i in $(seq 1 10); do $APP node --nodeId node-$i --port $((7000+i)) & done
+```
+
+### 2. Запуск CLI
+
 ```bash
 $APP cli
 ```
 
-## Architecture
+### 3. Регистрация узлов в CLI
 
-- **Node** — key-value storage process with TCP server
-- **CLI** — cluster management and data operations
-- **Benchmark** — performance testing
-
-### Packages
-- `protocol/` — message types, validation, cluster config
-- `cluster/` — membership and cluster state
-- `node/storage/` — key-value stores (plain and versioned)
-- `node/network/` — TCP server and JSON codec
-- `replication/` — single-leader and multi-leader coordinators
-- `cli/` — interactive CLI
-- `benchmark/` — benchmark runner
-
-## Protocol
-
-JSON Lines over TCP. Message types:
-- `CLIENT_PUT`, `CLIENT_GET`, `CLIENT_DUMP` — client operations
-- `REPL_PUT` — replication messages with `operationId`, `originNodeId`, `sourceNodeId`, `version`
-- `REPL_ACK` — replication acknowledgement
-- `CLUSTER_UPDATE` — membership and config broadcast
-
-## Multi-Leader Mode
-
-### Lamport Clock
-Each node maintains a local Lamport counter:
-- On local PUT: `L = L + 1`, version = `(L, nodeId)`
-- On receiving replication: `L = max(L, remoteLamport) + 1`
-- The original version from the message is stored (not the updated local L)
-
-### Version Comparison (LWW)
 ```
-(l1, n1) > (l2, n2) if l1 > l2, or l1 == l2 && n1 > n2 (lexicographic)
+addNode node-1 127.0.0.1 7001
+addNode node-2 127.0.0.1 7002
+addNode node-3 127.0.0.1 7003
+addNode node-4 127.0.0.1 7004
+addNode node-5 127.0.0.1 7005
 ```
-When receiving a replicated value: apply only if `incoming.version > local.version`.
 
-### Topologies
-- **Mesh**: origin broadcasts to ALL nodes. No forwarding by receivers. Fastest convergence, highest traffic.
-- **Ring**: nodes sorted by ID form a ring. Each forwards to next. Deduplication prevents loops. Slowest convergence.
-- **Star**: non-center sends to center; center broadcasts to all others. Single point of failure.
+---
 
-### Replication Delay
-`setReplicationDelayMs <min> <max>` — applied before sending in multi-leader mode.
+## CLI-команды
 
-## Benchmarks
+### Управление кластером
+
+| Команда | Описание |
+|---------|----------|
+| `addNode <nodeId> <host> <port>` | Добавить узел в кластер |
+| `removeNode <nodeId>` | Удалить узел из кластера |
+| `listNodes` | Показать все узлы с ролями (leader/follower) |
+
+### Режимы работы
+
+| Команда | Описание |
+|---------|----------|
+| `setMode single` | Режим ДЗ2 — один лидер |
+| `setMode multi` | Режим ДЗ3 — несколько лидеров (первые 4 по алфавиту) |
+| `setLeader <nodeId>` | Назначить лидера (только для single mode) |
+
+### Топология репликации (multi mode)
+
+| Команда | Описание |
+|---------|----------|
+| `setTopology mesh` | Лидер шлёт всем напрямую. Быстрое схождение, много трафика |
+| `setTopology ring` | Каждый шлёт следующему по кольцу. Медленное схождение, мало трафика |
+| `setTopology star` | Всё через центральный узел. Bottleneck, SPOF |
+| `setStarCenter <nodeId>` | Назначить центральный узел для star-топологии |
+
+### Настройки репликации
+
+| Команда | Описание |
+|---------|----------|
+| `setReplication async\|semi-sync\|sync` | Режим репликации (single mode) |
+| `setRF <int>` | Replication Factor (single mode) |
+| `setSemiSyncAcks <int>` | Количество ACK для semi-sync (single mode) |
+| `setReplicationDelayMs <min> <max>` | Искусственная задержка репликации (оба режима) |
+
+### Операции с данными
+
+| Команда | Описание |
+|---------|----------|
+| `put <key> <value> [--target <nodeId>]` | Записать значение. По умолчанию на лидера |
+| `get <key> [--target <nodeId>]` | Прочитать значение с конкретного узла |
+| `dump [--target <nodeId>]` | Показать всё хранилище узла |
+| `getAll <key>` | Прочитать ключ со ВСЕХ узлов (показывает value + lamport + nodeId) |
+| `clusterDump` | Показать хранилище ВСЕХ узлов с версиями |
+
+### Прочее
+
+| Команда | Описание |
+|---------|----------|
+| `help` | Список команд |
+| `exit` | Выход |
+
+---
+
+## Быстрый старт: Multi-Leader Mode
+
+```
+> addNode node-1 127.0.0.1 7001
+> addNode node-2 127.0.0.1 7002
+> addNode node-3 127.0.0.1 7003
+> addNode node-4 127.0.0.1 7004
+> addNode node-5 127.0.0.1 7005
+> setMode multi
+Mode set to: MULTI
+Leaders: [node-1, node-2, node-3, node-4]
+
+> listNodes
+- node-1 [leader]
+- node-2 [leader]
+- node-3 [leader]
+- node-4 [leader]
+- node-5 [follower]
+Mode: MULTI, Topology: MESH
+
+> put x hello --target node-1
+OK
+
+> put x world --target node-2
+OK
+
+> getAll x                          # все узлы сошлись к "world" (lamport выше)
+  node-1: value=world lamport=2 nodeId=node-2
+  node-2: value=world lamport=2 nodeId=node-2
+  node-3: value=world lamport=2 nodeId=node-2
+  node-4: value=world lamport=2 nodeId=node-2
+  node-5: value=world lamport=2 nodeId=node-2
+
+> put y test --target node-5        # follower отклоняет
+ERROR NOT_LEADER_FOR_WRITE (leader=node-1)
+```
+
+---
+
+## Архитектура
+
+```
+src/main/java/org/example/
+├── Main.java                              # Точка входа (node / cli / benchmark)
+├── protocol/
+│   ├── ProtocolConstants.java             # Enums: MessageType, ClusterMode, Topology, ErrorCode
+│   ├── ClusterConfig.java                 # Конфиг: mode, topology, starCenter, leaderNodeIds, delays
+│   ├── ProtocolMessages.java              # Records: ClientRequest, ReplicationEvent, Version, NodeResponse
+│   └── ProtocolValidator.java             # Валидация запросов и конфигурации
+├── cluster/
+│   ├── ClusterState.java                  # Состояние кластера (members, leader, config)
+│   └── NodeEndpoint.java                  # Record (nodeId, host, port)
+├── node/
+│   ├── NodeApp.java                       # Инициализация узла
+│   ├── NodeRequestHandler.java            # Обработка запросов (single/multi routing)
+│   ├── storage/
+│   │   ├── KeyValueStore.java             # Интерфейс (put/get/dump)
+│   │   ├── VersionedKeyValueStore.java    # Реализация с LWW (putIfNewer)
+│   │   ├── VersionedValue.java            # Record (value, lamport, nodeId) + isNewerThan()
+│   │   └── LamportClock.java             # Потокобезопасный Lamport-счётчик
+│   └── network/
+│       ├── NodeTcpServer.java             # TCP-сервер
+│       └── JsonLineCodec.java             # JSON-сериализация
+├── replication/
+│   ├── DefaultReplicationCoordinator.java # Single-leader репликация (ДЗ2)
+│   ├── MultiLeaderReplicationCoordinator.java # Multi-leader: PUT + forwarding
+│   ├── TopologyRouter.java                # Mesh / Ring / Star — кому слать
+│   └── ReplicationRpcClient.java          # TCP-клиент для REPL_PUT
+├── cli/
+│   ├── CliApp.java                        # Все CLI-команды
+│   └── CliNodeClient.java                 # TCP-клиент CLI → Node
+└── benchmark/
+    └── BenchmarkRunner.java               # Бенчмарки (12 сценариев)
+```
+
+---
+
+## Протокол
+
+JSON Lines over TCP. Одно JSON-сообщение на строку.
+
+### Клиентские запросы
+```json
+{"requestId":"uuid","clientId":"cli","type":"CLIENT_PUT","key":"x","value":"hello"}
+{"requestId":"uuid","clientId":"cli","type":"CLIENT_GET","key":"x"}
+{"requestId":"uuid","clientId":"cli","type":"CLIENT_DUMP"}
+```
+
+### Репликационные сообщения
+```json
+{
+  "type": "REPL_PUT",
+  "operationId": "uuid",
+  "originNodeId": "node-1",
+  "sourceNodeId": "node-2",
+  "key": "x", "value": "hello",
+  "version": {"lamport": 5, "nodeId": "node-1"}
+}
+```
+
+- `originNodeId` — кто создал запись (не меняется)
+- `sourceNodeId` — кто переслал (меняется при каждом хопе)
+- `version` — оригинальная версия (не меняется)
+
+### Ответы
+```json
+{"requestId":"uuid","status":"OK","value":"hello","versionedPayload":{"x":{"value":"hello","lamport":5,"nodeId":"node-1"}}}
+{"requestId":"uuid","status":"ERROR","errorCode":"NOT_LEADER_FOR_WRITE","leaderNodeId":"node-1"}
+```
+
+---
+
+## Lamport Clock
+
+Каждый узел хранит локальный счётчик `L`:
+
+- **Локальный PUT**: `L = L + 1`, версия = `(L, nodeId)`
+- **Получение реплики** с `(remoteLamport, remoteNodeId)`: `L = max(L, remoteLamport) + 1`
+- В хранилище сохраняется **пришедшая версия**, не новый `L`
+
+## Сравнение версий (LWW)
+
+```
+(l1, n1) > (l2, n2)  если  l1 > l2  ИЛИ  (l1 == l2 И n1 > n2)
+```
+
+Все узлы применяют одно правило → все сходятся к одному значению.
+
+---
+
+## Топологии
+
+### Mesh
+Лидер рассылает REPL_PUT **всем** остальным узлам. Получатели не форвардят.
+- Схождение: 1 hop
+- Трафик: N-1 сообщений на запись
+
+### Ring
+Узлы отсортированы по nodeId, каждый шлёт следующему. Дедупликация по `operationId` предотвращает зацикливание.
+- Схождение: N-1 хопов
+- Трафик: 1 сообщение на узел
+- При падении узла без `removeNode` — кольцо рвётся
+
+### Star
+Нецентральный узел → центру. Центр → всем остальным.
+- Схождение: 2 хопа
+- Центр = bottleneck + SPOF
+
+---
+
+## Бенчмарки
+
+### Запуск одного сценария
+```bash
+$APP benchmark \
+  --nodes "node-1=127.0.0.1:7001,node-2=127.0.0.1:7002,...,node-10=127.0.0.1:7010" \
+  --leader node-1 \
+  --clusterMode multi --topology mesh \
+  --mode async --rf 1 \
+  --threads 16 --putRatio 0.8 --totalOps 5000 --keySpace 10000
+```
+
+### Запуск всех 12 обязательных сценариев
+```bash
+$APP benchmark \
+  --nodes "node-1=127.0.0.1:7001,...,node-10=127.0.0.1:7010" \
+  --leader node-1 --multiMatrix true --starCenter node-5
+```
+
+Результаты сохраняются в `benchmarks/results.csv`.
+
+### 12 сценариев
+
+**Part A** — сравнение топологий (6 прогонов): mesh/ring/star × putRatio 0.8/0.2
+
+**Part B** — влияние конфликтности (2 прогона): keySpace=5 vs keySpace=10000
+
+**Part C** — single vs multi (4 прогона): single async RF=1, single sync RF=3, multi mesh, multi star
+
+---
+
+## Тесты
 
 ```bash
-$APP benchmark --nodes node-1=127.0.0.1:9001,...,node-10=127.0.0.1:9010 \
-  --clusterMode multi --topology mesh --keySpace 10000 \
-  --mode async --rf 1 --threads 16 --putRatio 0.8 --totalOps 200000
-
-# Run all 12 required scenarios:
-$APP benchmark --nodes ... --multiMatrix true
+./gradlew test
 ```
 
-Results are saved to `benchmarks/results.csv`.
+- **Unit тесты**: VersionedValue, LamportClock, VersionedKeyValueStore, TopologyRouter, ClusterConfig
+- **Integration тесты**: 9 E2E сценариев с реальными TCP-узлами
+
+---
+
+## Файлы проекта
+
+| Файл | Описание |
+|------|----------|
+| `README.md` | Этот файл |
+| `demo-scenario.md` | 5 демонстрационных сценариев с командами |
+| `report.md` | Результаты бенчмарков и анализ |
+| `argumentation.md` | Аргументация дизайн-решений |
+| `defense-guide.md` | Гайд по защите со ссылками на код |
+| `benchmarks/results.csv` | Сырые результаты бенчмарков |
+| `run-benchmarks.sh` | Скрипт запуска бенчмарков |

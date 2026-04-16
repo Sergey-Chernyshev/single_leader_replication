@@ -12,11 +12,16 @@ import org.example.protocol.ValidationError;
 import org.example.protocol.model.ProtocolMessages;
 
 import java.io.BufferedReader;
+import java.io.BufferedWriter;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -117,6 +122,33 @@ public class CliApp {
                 return true;
             case "clusterdump":
                 clusterDump();
+                return true;
+            case "sethomereplicas":
+                setHomeReplicas(tokens);
+                return true;
+            case "setsparenodes":
+                setSpareNodes(tokens);
+                return true;
+            case "setquorum":
+                setQuorum(tokens);
+                return true;
+            case "setwritequorummode":
+                setWriteQuorumMode(tokens);
+                return true;
+            case "dumphints":
+                dumpHints(tokens);
+                return true;
+            case "runhintedhandoff":
+                runHintedHandoff(tokens);
+                return true;
+            case "showmerkleroot":
+                showMerkleRoot(tokens);
+                return true;
+            case "wipenodedata":
+                wipeNodeData(tokens);
+                return true;
+            case "runantientropycluster":
+                runAntiEntropyCluster();
                 return true;
             default:
                 System.out.println("Unknown command: " + tokens.get(0));
@@ -363,7 +395,7 @@ public class CliApp {
 
     private void setMode(List<String> tokens) {
         if (tokens.size() != 2) {
-            System.out.println("Usage: setMode single|multi");
+            System.out.println("Usage: setMode single|multi|leaderless");
             return;
         }
         String rawMode = tokens.get(1).toUpperCase();
@@ -371,7 +403,7 @@ public class CliApp {
         try {
             mode = ProtocolConstants.ClusterMode.valueOf(rawMode);
         } catch (IllegalArgumentException e) {
-            System.out.println("Unknown mode: " + tokens.get(1) + ". Use single or multi.");
+            System.out.println("Unknown mode: " + tokens.get(1) + ". Use single, multi, or leaderless.");
             return;
         }
 
@@ -594,7 +626,8 @@ public class CliApp {
 
         ProtocolMessages.ClusterUpdate update = new ProtocolMessages.ClusterUpdate(leaderNodeId, members, config);
 
-        if (config.mode() != ProtocolConstants.ClusterMode.MULTI) {
+        if (config.mode() != ProtocolConstants.ClusterMode.MULTI
+                && config.mode() != ProtocolConstants.ClusterMode.LEADERLESS) {
             Optional<ValidationError> validationError = ProtocolValidator.validateClusterUpdate(update);
             if (validationError.isPresent()) {
                 System.out.println("CLUSTER_UPDATE validation error: " + validationError.get().message());
@@ -699,6 +732,301 @@ public class CliApp {
         return tokens;
     }
 
+    // ---- Leaderless mode commands ----
+
+    private void setHomeReplicas(List<String> tokens) {
+        if (tokens.size() != 6) {
+            System.out.println("Usage: setHomeReplicas <id1> <id2> <id3> <id4> <id5>");
+            return;
+        }
+        Set<String> homeReplicas = new LinkedHashSet<>();
+        for (int i = 1; i <= 5; i++) homeReplicas.add(tokens.get(i));
+        if (homeReplicas.size() != 5) {
+            System.out.println("Must specify 5 distinct home replica IDs");
+            return;
+        }
+        ClusterConfig current = clusterState.getClusterConfig();
+        clusterState.setClusterConfig(current.withHomeReplicas(homeReplicas));
+        broadcastClusterUpdate();
+        System.out.println("Home replicas set to: " + homeReplicas);
+    }
+
+    private void setSpareNodes(List<String> tokens) {
+        if (tokens.size() != 3) {
+            System.out.println("Usage: setSpareNodes <id1> <id2>");
+            return;
+        }
+        Set<String> spareNodes = new LinkedHashSet<>();
+        spareNodes.add(tokens.get(1));
+        spareNodes.add(tokens.get(2));
+        ClusterConfig current = clusterState.getClusterConfig();
+        clusterState.setClusterConfig(current.withSpareNodes(spareNodes));
+        broadcastClusterUpdate();
+        System.out.println("Spare nodes set to: " + spareNodes);
+    }
+
+    private void setQuorum(List<String> tokens) {
+        if (tokens.size() != 3) {
+            System.out.println("Usage: setQuorum <W> <R>");
+            return;
+        }
+        int w = parseInt(tokens.get(1), "W");
+        int r = parseInt(tokens.get(2), "R");
+        if (w < 1 || w > 5 || r < 1 || r > 5) {
+            System.out.println("W and R must be in range [1, 5]");
+            return;
+        }
+        if (w + r <= 5) {
+            System.out.println("INVALID_CONFIG: W + R must be > 5 (N=5)");
+            return;
+        }
+        ClusterConfig current = clusterState.getClusterConfig();
+        clusterState.setClusterConfig(current.withQuorum(w, r));
+        broadcastClusterUpdate();
+        System.out.printf("Quorum set to W=%d R=%d%n", w, r);
+    }
+
+    private void setWriteQuorumMode(List<String> tokens) {
+        if (tokens.size() != 2) {
+            System.out.println("Usage: setWriteQuorumMode strict|sloppy");
+            return;
+        }
+        String raw = tokens.get(1).toUpperCase();
+        ProtocolConstants.WriteQuorumMode mode;
+        try {
+            mode = ProtocolConstants.WriteQuorumMode.valueOf(raw);
+        } catch (IllegalArgumentException e) {
+            System.out.println("Unknown write quorum mode: " + tokens.get(1));
+            return;
+        }
+        ClusterConfig current = clusterState.getClusterConfig();
+        clusterState.setClusterConfig(current.withWriteQuorumMode(mode));
+        broadcastClusterUpdate();
+        System.out.println("Write quorum mode set to: " + mode);
+    }
+
+    private void dumpHints(List<String> tokens) {
+        ParsedCommand parsed = parseWithOptions(tokens, 0);
+        if (parsed == null) {
+            System.out.println("Usage: dumpHints [--target <nodeId>]");
+            return;
+        }
+        NodeEndpoint endpoint = resolveTarget(parsed.options.get("--target"));
+        if (endpoint == null) return;
+
+        ProtocolMessages.ClientRequest request = new ProtocolMessages.ClientRequest(
+            UUID.randomUUID().toString(), "cli",
+            MessageType.CLIENT_DUMP_HINTS, null, null
+        );
+        sendAndPrint(endpoint, request);
+    }
+
+    private void runHintedHandoff(List<String> tokens) {
+        ParsedCommand parsed = parseWithOptions(tokens, 0);
+        if (parsed == null) {
+            System.out.println("Usage: runHintedHandoff [--target <nodeId>]");
+            return;
+        }
+        String targetId = parsed.options.get("--target");
+
+        // If no target specified, send to ALL nodes
+        if (targetId == null || targetId.isBlank()) {
+            Map<String, NodeEndpoint> members = clusterState.getMembersSnapshot();
+            for (NodeEndpoint ep : members.values()) {
+                try {
+                    sendGenericMessage(ep, "RUN_HINTED_HANDOFF");
+                    System.out.printf("  %s: hinted handoff triggered%n", ep.nodeId());
+                } catch (IOException e) {
+                    System.out.printf("  %s: ERROR %s%n", ep.nodeId(), e.getMessage());
+                }
+            }
+            return;
+        }
+
+        NodeEndpoint endpoint = resolveTarget(targetId);
+        if (endpoint == null) return;
+        try {
+            ProtocolMessages.NodeResponse response = sendGenericMessage(endpoint, "RUN_HINTED_HANDOFF");
+            printResponse(response);
+        } catch (IOException e) {
+            System.out.println("Error: " + e.getMessage());
+        }
+    }
+
+    private void showMerkleRoot(List<String> tokens) {
+        if (tokens.size() != 2) {
+            System.out.println("Usage: showMerkleRoot <nodeId>");
+            return;
+        }
+        NodeEndpoint endpoint = resolveTarget(tokens.get(1));
+        if (endpoint == null) return;
+        try {
+            ProtocolMessages.NodeResponse response = sendGenericMessage(endpoint, "MERKLE_ROOT_REQUEST");
+            if (response.status() == ResponseStatus.OK) {
+                System.out.printf("Merkle root for %s: %s%n", tokens.get(1),
+                    response.value() != null ? response.value() : "<empty>");
+            } else {
+                printResponse(response);
+            }
+        } catch (IOException e) {
+            System.out.printf("Error for %s: %s%n", tokens.get(1), e.getMessage());
+        }
+    }
+
+    private void wipeNodeData(List<String> tokens) {
+        if (tokens.size() != 2) {
+            System.out.println("Usage: wipeNodeData <nodeId>");
+            return;
+        }
+        NodeEndpoint endpoint = resolveTarget(tokens.get(1));
+        if (endpoint == null) return;
+        try {
+            ProtocolMessages.NodeResponse response = sendGenericMessage(endpoint, "WIPE_DATA");
+            if (response.status() == ResponseStatus.OK) {
+                System.out.println("Data wiped for node: " + tokens.get(1));
+            } else {
+                printResponse(response);
+            }
+        } catch (IOException e) {
+            System.out.printf("Error: %s%n", e.getMessage());
+        }
+    }
+
+    private void runAntiEntropyCluster() {
+        ClusterConfig config = clusterState.getClusterConfig();
+        Set<String> homeReplicas = config.homeReplicaIds();
+        if (homeReplicas == null || homeReplicas.isEmpty()) {
+            System.out.println("No home replicas configured.");
+            return;
+        }
+
+        Map<String, NodeEndpoint> members = clusterState.getMembersSnapshot();
+
+        // Step 1: Collect Merkle roots from all home replicas
+        System.out.println("Step 1: Collecting Merkle roots from home replicas...");
+        Map<String, String> roots = new LinkedHashMap<>();
+        for (String nodeId : homeReplicas) {
+            NodeEndpoint ep = members.get(nodeId);
+            if (ep == null) { System.out.printf("  %s: not in cluster%n", nodeId); continue; }
+            try {
+                ProtocolMessages.NodeResponse resp = sendGenericMessage(ep, "MERKLE_ROOT_REQUEST");
+                roots.put(nodeId, resp.value());
+                System.out.printf("  %s: root=%s%n", nodeId, resp.value());
+            } catch (IOException e) {
+                System.out.printf("  %s: ERROR %s%n", nodeId, e.getMessage());
+            }
+        }
+
+        // Step 2: Check if all roots match
+        if (roots.values().stream().distinct().count() <= 1) {
+            System.out.println("All home replicas are in sync!");
+            return;
+        }
+        System.out.println("Differences detected. Running anti-entropy...");
+
+        // Step 3: For each pair with different roots, exchange via MERKLE_DIFF_REQUEST
+        List<String> nodeList = new ArrayList<>(roots.keySet());
+        for (int i = 0; i < nodeList.size(); i++) {
+            for (int j = i + 1; j < nodeList.size(); j++) {
+                String nodeA = nodeList.get(i);
+                String nodeB = nodeList.get(j);
+                if (roots.get(nodeA) != null && roots.get(nodeA).equals(roots.get(nodeB))) continue;
+
+                System.out.printf("Syncing %s <-> %s...%n", nodeA, nodeB);
+                NodeEndpoint epA = members.get(nodeA);
+                NodeEndpoint epB = members.get(nodeB);
+
+                try {
+                    // Get leaf hashes from A
+                    ProtocolMessages.NodeResponse respA = sendGenericMessage(epA, "MERKLE_DIFF_REQUEST");
+                    Map<String, Map<String, Object>> leafHashesA = respA.versionedPayload();
+
+                    // Send A's leaf hashes to B so B can compute diff and return records
+                    if (leafHashesA != null) {
+                        Map<String, Object> diffPayload = new LinkedHashMap<>();
+                        diffPayload.put("requestId", UUID.randomUUID().toString());
+                        diffPayload.put("type", "MERKLE_DIFF_REQUEST");
+                        diffPayload.put("senderNodeId", nodeA);
+                        diffPayload.put("leafHashes", leafHashesA);
+                        ProtocolMessages.NodeResponse diffResp = sendGenericMessageWithPayload(epB, diffPayload);
+                        // B returns records for differing buckets — transfer them to A
+                        if (diffResp.versionedPayload() != null && !diffResp.versionedPayload().isEmpty()) {
+                            Map<String, Object> transferPayload = new LinkedHashMap<>();
+                            transferPayload.put("requestId", UUID.randomUUID().toString());
+                            transferPayload.put("type", "MERKLE_RECORDS_TRANSFER");
+                            transferPayload.put("senderNodeId", nodeB);
+                            transferPayload.put("records", diffResp.versionedPayload());
+                            sendGenericMessageWithPayload(epA, transferPayload);
+                        }
+                    }
+
+                    // Get leaf hashes from B
+                    ProtocolMessages.NodeResponse respB = sendGenericMessage(epB, "MERKLE_DIFF_REQUEST");
+                    Map<String, Map<String, Object>> leafHashesB = respB.versionedPayload();
+
+                    // Send B's leaf hashes to A so A can compute diff and return records
+                    if (leafHashesB != null) {
+                        Map<String, Object> diffPayload = new LinkedHashMap<>();
+                        diffPayload.put("requestId", UUID.randomUUID().toString());
+                        diffPayload.put("type", "MERKLE_DIFF_REQUEST");
+                        diffPayload.put("senderNodeId", nodeB);
+                        diffPayload.put("leafHashes", leafHashesB);
+                        ProtocolMessages.NodeResponse diffResp = sendGenericMessageWithPayload(epA, diffPayload);
+                        // A returns records for differing buckets — transfer them to B
+                        if (diffResp.versionedPayload() != null && !diffResp.versionedPayload().isEmpty()) {
+                            Map<String, Object> transferPayload = new LinkedHashMap<>();
+                            transferPayload.put("requestId", UUID.randomUUID().toString());
+                            transferPayload.put("type", "MERKLE_RECORDS_TRANSFER");
+                            transferPayload.put("senderNodeId", nodeA);
+                            transferPayload.put("records", diffResp.versionedPayload());
+                            sendGenericMessageWithPayload(epB, transferPayload);
+                        }
+                    }
+
+                    System.out.printf("  %s <-> %s: sync complete%n", nodeA, nodeB);
+                } catch (Exception e) {
+                    System.out.printf("  Error syncing %s <-> %s: %s%n", nodeA, nodeB, e.getMessage());
+                }
+            }
+        }
+
+        System.out.println("Anti-entropy pass complete. Run showMerkleRoot to verify.");
+    }
+
+    // ---- Generic message helpers for leaderless protocol ----
+
+    private ProtocolMessages.NodeResponse sendGenericMessage(NodeEndpoint target, String messageType) throws IOException {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("requestId", UUID.randomUUID().toString());
+        payload.put("type", messageType);
+        payload.put("senderNodeId", "cli");
+        return exchangeRaw(target, payload);
+    }
+
+    private ProtocolMessages.NodeResponse sendGenericMessageWithPayload(NodeEndpoint target, Map<String, Object> payload) throws IOException {
+        return exchangeRaw(target, payload);
+    }
+
+    private ProtocolMessages.NodeResponse exchangeRaw(NodeEndpoint target, Object payload) throws IOException {
+        JsonLineCodec codec = new JsonLineCodec();
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress(target.host(), target.port()), 2000);
+            socket.setSoTimeout(30000);
+            try (
+                BufferedWriter writer = new BufferedWriter(
+                        new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8));
+                BufferedReader reader = new BufferedReader(
+                        new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8))
+            ) {
+                writer.write(codec.toJsonLine(payload));
+                writer.flush();
+                String line = reader.readLine();
+                if (line == null) throw new IOException("Empty response from " + target.nodeId());
+                return codec.parseNodeResponse(line);
+            }
+        }
+    }
+
     private void printHelp() {
         System.out.println("Commands:");
         System.out.println("  addNode <nodeId> <host> <port>");
@@ -712,11 +1040,21 @@ public class CliApp {
         System.out.println("  put <key> <value> [--target <nodeId>] [--client <clientId>]");
         System.out.println("  get <key> [--target <nodeId>] [--client <clientId>]");
         System.out.println("  dump [--target <nodeId>] [--client <clientId>]");
-        System.out.println("  setMode single|multi");
+        System.out.println("  setMode single|multi|leaderless");
         System.out.println("  setTopology mesh|ring|star");
         System.out.println("  setStarCenter <nodeId>");
         System.out.println("  getAll <key>");
         System.out.println("  clusterDump");
+        System.out.println("  -- Leaderless mode --");
+        System.out.println("  setHomeReplicas <id1> <id2> <id3> <id4> <id5>");
+        System.out.println("  setSpareNodes <id1> <id2>");
+        System.out.println("  setQuorum <W> <R>                    (W+R must be > 5)");
+        System.out.println("  setWriteQuorumMode strict|sloppy");
+        System.out.println("  dumpHints [--target <nodeId>]");
+        System.out.println("  runHintedHandoff [--target <nodeId>]");
+        System.out.println("  showMerkleRoot <nodeId>");
+        System.out.println("  wipeNodeData <nodeId>");
+        System.out.println("  runAntiEntropyCluster");
         System.out.println("  help");
         System.out.println("  exit");
     }

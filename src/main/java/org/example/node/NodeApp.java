@@ -4,9 +4,12 @@ import org.example.cluster.ClusterState;
 import org.example.cluster.NodeEndpoint;
 import org.example.node.network.JsonLineCodec;
 import org.example.node.network.NodeTcpServer;
+import org.example.node.storage.HintStore;
 import org.example.node.storage.LamportClock;
+import org.example.node.storage.LeaderlessStore;
 import org.example.node.storage.VersionedKeyValueStore;
 import org.example.replication.DefaultReplicationCoordinator;
+import org.example.replication.LeaderlessReplicationCoordinator;
 import org.example.replication.MultiLeaderReplicationCoordinator;
 
 import java.net.BindException;
@@ -33,6 +36,12 @@ public class NodeApp {
                 config.nodeId(), clusterState, versionedKeyValueStore, lamportClock, codec
         );
 
+        LeaderlessStore leaderlessStore = new LeaderlessStore();
+        HintStore hintStore = new HintStore();
+        LeaderlessReplicationCoordinator leaderlessCoordinator = new LeaderlessReplicationCoordinator(
+                config.nodeId(), clusterState, leaderlessStore, hintStore, lamportClock, codec
+        );
+
         NodeRequestHandler requestHandler = new NodeRequestHandler(
                 config.nodeId(),
                 clusterState,
@@ -41,12 +50,16 @@ public class NodeApp {
         );
         requestHandler.setMultiLeaderCoordinator(multiLeaderCoordinator);
         requestHandler.setVersionedStore(versionedKeyValueStore);
+        requestHandler.setLeaderlessCoordinator(leaderlessCoordinator);
+        requestHandler.setLeaderlessStore(leaderlessStore);
+        requestHandler.setHintStore(hintStore);
         NodeTcpServer tcpServer = new NodeTcpServer(config.host(), config.port(), codec, requestHandler);
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             tcpServer.stop();
             replicationCoordinator.shutdown();
             multiLeaderCoordinator.shutdown();
+            leaderlessCoordinator.shutdown();
         }));
 
         System.out.printf(

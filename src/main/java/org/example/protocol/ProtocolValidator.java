@@ -79,7 +79,10 @@ public final class ProtocolValidator {
 
         ClusterConfig config = update.clusterConfig();
         if (config != null && config.mode() == ProtocolConstants.ClusterMode.MULTI) {
-            // In multi mode, leaderNodeId in ClusterUpdate is compat-only
+            if (update.members() == null || update.members().isEmpty()) {
+                return invalid("members must contain at least one node");
+            }
+        } else if (config != null && config.mode() == ProtocolConstants.ClusterMode.LEADERLESS) {
             if (update.members() == null || update.members().isEmpty()) {
                 return invalid("members must contain at least one node");
             }
@@ -141,6 +144,31 @@ public final class ProtocolValidator {
             }
         }
 
+        if (config.mode() == ProtocolConstants.ClusterMode.LEADERLESS) {
+            Optional<ValidationError> leaderlessError = validateLeaderlessConfig(config);
+            if (leaderlessError.isPresent()) {
+                return leaderlessError;
+            }
+        }
+
+        return Optional.empty();
+    }
+
+    public static Optional<ValidationError> validateLeaderlessConfig(ClusterConfig config) {
+        int w = config.writeQuorum();
+        int r = config.readQuorum();
+        if (w < 1 || w > 5) {
+            return Optional.of(new ValidationError(ProtocolConstants.ErrorCode.INVALID_CONFIG,
+                    "W must be in range [1, 5]"));
+        }
+        if (r < 1 || r > 5) {
+            return Optional.of(new ValidationError(ProtocolConstants.ErrorCode.INVALID_CONFIG,
+                    "R must be in range [1, 5]"));
+        }
+        if (w + r <= 5) {
+            return Optional.of(new ValidationError(ProtocolConstants.ErrorCode.INVALID_CONFIG,
+                    "W + R must be > 5 (N=5), got W=" + w + " R=" + r));
+        }
         return Optional.empty();
     }
 
@@ -174,7 +202,8 @@ public final class ProtocolValidator {
     private static boolean isClientType(MessageType type) {
         return type == MessageType.CLIENT_PUT
                 || type == MessageType.CLIENT_GET
-                || type == MessageType.CLIENT_DUMP;
+                || type == MessageType.CLIENT_DUMP
+                || type == MessageType.CLIENT_DUMP_HINTS;
     }
 
     private static Optional<ValidationError> validateKey(String key) {

@@ -22,3 +22,8 @@ Workaround:
 - Problem: `gradle -v` failed because `libnative-platform.dylib` could not be loaded for macOS aarch64.
 - Impact: falling back from the wrapper to a system Gradle binary is not currently a reliable verification path here.
 - Status: open
+
+## 5. HW3 convergence metric mixes replication delay with polling overhead
+- Problem: `BenchmarkRunner.measureConvergenceTimeMs()` measures time after an extra `CLIENT_PUT` by polling all nodes sequentially with `CLIENT_GET`, so the result includes read/poll cost and depends on whether the first polling pass already observes convergence.
+- Impact: absolute `convergenceMs` values can be misleading; star can also look unusually strong when the measured write starts at the configured star center.
+- Status: open

@@ -99,7 +99,9 @@ class MultiLeaderIntegrationTest {
 
         ClusterConfig config = new ClusterConfig(
                 ReplicationMode.ASYNC, 1, null, 0, 0,
-                mode, topology, starCenter, leaders
+                mode, topology, starCenter, leaders,
+                java.util.Set.of(), java.util.Set.of(), 3, 3,
+                org.example.protocol.ProtocolConstants.WriteQuorumMode.STRICT
         );
         String leaderId = sorted.get(0);
         ProtocolMessages.ClusterUpdate update = new ProtocolMessages.ClusterUpdate(leaderId, members, config);
@@ -249,7 +251,9 @@ class MultiLeaderIntegrationTest {
         }
         ClusterConfig config = new ClusterConfig(
                 ReplicationMode.ASYNC, 1, null, 0, 0,
-                ClusterMode.SINGLE, Topology.MESH, null, Set.of()
+                ClusterMode.SINGLE, Topology.MESH, null, Set.of(),
+                java.util.Set.of(), java.util.Set.of(), 3, 3,
+                org.example.protocol.ProtocolConstants.WriteQuorumMode.STRICT
         );
         ProtocolMessages.ClusterUpdate update = new ProtocolMessages.ClusterUpdate("node-1", members, config);
         for (NodeContext ctx : nodes) {

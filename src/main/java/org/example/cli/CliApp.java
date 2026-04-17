@@ -553,6 +553,8 @@ public class CliApp {
         if (response.status() == ResponseStatus.OK) {
             if (response.value() != null) {
                 System.out.println("OK value=" + response.value());
+            } else if (response.versionedPayload() != null && !response.versionedPayload().isEmpty()) {
+                System.out.println("OK versionedPayload=" + response.versionedPayload());
             } else if (response.payload() != null && !response.payload().isEmpty()) {
                 System.out.println("OK payload=" + response.payload());
             } else {
@@ -902,7 +904,6 @@ public class CliApp {
 
         Map<String, NodeEndpoint> members = clusterState.getMembersSnapshot();
 
-        // Step 1: Collect Merkle roots from all home replicas
         System.out.println("Step 1: Collecting Merkle roots from home replicas...");
         Map<String, String> roots = new LinkedHashMap<>();
         for (String nodeId : homeReplicas) {
@@ -917,14 +918,12 @@ public class CliApp {
             }
         }
 
-        // Step 2: Check if all roots match
         if (roots.values().stream().distinct().count() <= 1) {
             System.out.println("All home replicas are in sync!");
             return;
         }
         System.out.println("Differences detected. Running anti-entropy...");
 
-        // Step 3: For each pair with different roots, exchange via MERKLE_DIFF_REQUEST
         List<String> nodeList = new ArrayList<>(roots.keySet());
         for (int i = 0; i < nodeList.size(); i++) {
             for (int j = i + 1; j < nodeList.size(); j++) {
@@ -937,52 +936,8 @@ public class CliApp {
                 NodeEndpoint epB = members.get(nodeB);
 
                 try {
-                    // Get leaf hashes from A
-                    ProtocolMessages.NodeResponse respA = sendGenericMessage(epA, "MERKLE_DIFF_REQUEST");
-                    Map<String, Map<String, Object>> leafHashesA = respA.versionedPayload();
-
-                    // Send A's leaf hashes to B so B can compute diff and return records
-                    if (leafHashesA != null) {
-                        Map<String, Object> diffPayload = new LinkedHashMap<>();
-                        diffPayload.put("requestId", UUID.randomUUID().toString());
-                        diffPayload.put("type", "MERKLE_DIFF_REQUEST");
-                        diffPayload.put("senderNodeId", nodeA);
-                        diffPayload.put("leafHashes", leafHashesA);
-                        ProtocolMessages.NodeResponse diffResp = sendGenericMessageWithPayload(epB, diffPayload);
-                        // B returns records for differing buckets — transfer them to A
-                        if (diffResp.versionedPayload() != null && !diffResp.versionedPayload().isEmpty()) {
-                            Map<String, Object> transferPayload = new LinkedHashMap<>();
-                            transferPayload.put("requestId", UUID.randomUUID().toString());
-                            transferPayload.put("type", "MERKLE_RECORDS_TRANSFER");
-                            transferPayload.put("senderNodeId", nodeB);
-                            transferPayload.put("records", diffResp.versionedPayload());
-                            sendGenericMessageWithPayload(epA, transferPayload);
-                        }
-                    }
-
-                    // Get leaf hashes from B
-                    ProtocolMessages.NodeResponse respB = sendGenericMessage(epB, "MERKLE_DIFF_REQUEST");
-                    Map<String, Map<String, Object>> leafHashesB = respB.versionedPayload();
-
-                    // Send B's leaf hashes to A so A can compute diff and return records
-                    if (leafHashesB != null) {
-                        Map<String, Object> diffPayload = new LinkedHashMap<>();
-                        diffPayload.put("requestId", UUID.randomUUID().toString());
-                        diffPayload.put("type", "MERKLE_DIFF_REQUEST");
-                        diffPayload.put("senderNodeId", nodeB);
-                        diffPayload.put("leafHashes", leafHashesB);
-                        ProtocolMessages.NodeResponse diffResp = sendGenericMessageWithPayload(epA, diffPayload);
-                        // A returns records for differing buckets — transfer them to B
-                        if (diffResp.versionedPayload() != null && !diffResp.versionedPayload().isEmpty()) {
-                            Map<String, Object> transferPayload = new LinkedHashMap<>();
-                            transferPayload.put("requestId", UUID.randomUUID().toString());
-                            transferPayload.put("type", "MERKLE_RECORDS_TRANSFER");
-                            transferPayload.put("senderNodeId", nodeA);
-                            transferPayload.put("records", diffResp.versionedPayload());
-                            sendGenericMessageWithPayload(epB, transferPayload);
-                        }
-                    }
-
+                    syncPair(epA, nodeA, epB, nodeB);
+                    syncPair(epB, nodeB, epA, nodeA);
                     System.out.printf("  %s <-> %s: sync complete%n", nodeA, nodeB);
                 } catch (Exception e) {
                     System.out.printf("  Error syncing %s <-> %s: %s%n", nodeA, nodeB, e.getMessage());
@@ -991,6 +946,52 @@ public class CliApp {
         }
 
         System.out.println("Anti-entropy pass complete. Run showMerkleRoot to verify.");
+    }
+
+    @SuppressWarnings("unchecked")
+    private void syncPair(NodeEndpoint source, String sourceId, NodeEndpoint target, String targetId) throws IOException {
+        // Get source's leaf hashes (send MERKLE_DIFF_REQUEST with empty leafHashes)
+        Map<String, Object> getLeafPayload = new LinkedHashMap<>();
+        getLeafPayload.put("requestId", UUID.randomUUID().toString());
+        getLeafPayload.put("type", "MERKLE_DIFF_REQUEST");
+        getLeafPayload.put("senderNodeId", "cli");
+        getLeafPayload.put("leafHashes", new LinkedHashMap<>());
+        ProtocolMessages.NodeResponse sourceResp = sendGenericMessageWithPayload(source, getLeafPayload);
+
+        // sourceResp.versionedPayload has bucket data from source (all 16 buckets differ vs empty)
+        // Extract leaf hashes from the source's Merkle tree instead
+        // We need actual leaf hash strings. Let's get them by sending a different approach:
+        // Send source's leaf hashes TO target, target returns its differing bucket records
+        // But we don't have source's leaf hashes as strings...
+
+        // Better approach: get bucket records from source for ALL buckets,
+        // then send them to target via MERKLE_RECORDS_TRANSFER
+        if (sourceResp.versionedPayload() != null && !sourceResp.versionedPayload().isEmpty()) {
+            List<Map<String, Object>> allRecords = new ArrayList<>();
+            for (Map.Entry<String, Map<String, Object>> bucketEntry : sourceResp.versionedPayload().entrySet()) {
+                Map<String, Object> bucketData = bucketEntry.getValue();
+                Object recordsObj = bucketData.get("records");
+                if (recordsObj instanceof List) {
+                    for (Object r : (List<?>) recordsObj) {
+                        if (r instanceof Map) {
+                            allRecords.add((Map<String, Object>) r);
+                        }
+                    }
+                }
+            }
+
+            if (!allRecords.isEmpty()) {
+                Map<String, Object> transferPayload = new LinkedHashMap<>();
+                transferPayload.put("requestId", UUID.randomUUID().toString());
+                transferPayload.put("type", "MERKLE_RECORDS_TRANSFER");
+                transferPayload.put("fromNodeId", sourceId);
+                transferPayload.put("records", allRecords);
+                ProtocolMessages.NodeResponse transferResp = sendGenericMessageWithPayload(target, transferPayload);
+                System.out.printf("  Sent %d records from %s to %s (applied: %s)%n",
+                        allRecords.size(), sourceId, targetId,
+                        transferResp.value() != null ? transferResp.value() : "?");
+            }
+        }
     }
 
     // ---- Generic message helpers for leaderless protocol ----

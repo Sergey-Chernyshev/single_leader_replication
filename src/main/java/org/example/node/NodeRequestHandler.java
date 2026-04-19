@@ -1,7 +1,10 @@
 package org.example.node;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import org.example.cluster.ClusterState;
+import org.example.node.storage.HintStore;
 import org.example.node.storage.KeyValueStore;
+import org.example.node.storage.LeaderlessStore;
 import org.example.node.storage.VersionedKeyValueStore;
 import org.example.node.storage.VersionedValue;
 import org.example.protocol.ClusterConfig;
@@ -12,6 +15,7 @@ import org.example.protocol.ProtocolConstants.OperationType;
 import org.example.protocol.ProtocolValidator;
 import org.example.protocol.ValidationError;
 import org.example.protocol.model.ProtocolMessages;
+import org.example.replication.LeaderlessReplicationCoordinator;
 import org.example.replication.MultiLeaderReplicationCoordinator;
 import org.example.replication.ReplicationCoordinator;
 
@@ -36,6 +40,9 @@ public class NodeRequestHandler {
 
     private MultiLeaderReplicationCoordinator multiLeaderCoordinator;
     private VersionedKeyValueStore versionedStore;
+    private LeaderlessReplicationCoordinator leaderlessCoordinator;
+    private LeaderlessStore leaderlessStore;
+    private HintStore hintStore;
 
     public void setMultiLeaderCoordinator(MultiLeaderReplicationCoordinator coordinator) {
         this.multiLeaderCoordinator = coordinator;
@@ -43,6 +50,18 @@ public class NodeRequestHandler {
 
     public void setVersionedStore(VersionedKeyValueStore store) {
         this.versionedStore = store;
+    }
+
+    public void setLeaderlessCoordinator(LeaderlessReplicationCoordinator coordinator) {
+        this.leaderlessCoordinator = coordinator;
+    }
+
+    public void setLeaderlessStore(LeaderlessStore store) {
+        this.leaderlessStore = store;
+    }
+
+    public void setHintStore(HintStore store) {
+        this.hintStore = store;
     }
 
     public NodeRequestHandler(
@@ -66,9 +85,15 @@ public class NodeRequestHandler {
 
         MessageType type = request.type();
         if (type == MessageType.CLIENT_PUT) {
+            if (isLeaderlessMode() && leaderlessCoordinator != null) {
+                return leaderlessCoordinator.handleClientPut(request, clusterState);
+            }
             return handlePut(request);
         }
         if (type == MessageType.CLIENT_GET) {
+            if (isLeaderlessMode() && leaderlessCoordinator != null) {
+                return leaderlessCoordinator.handleClientGet(request, clusterState);
+            }
             if (isMultiMode() && versionedStore != null) {
                 VersionedValue vv = versionedStore.getVersioned(request.key());
                 if (vv == null) {
@@ -87,6 +112,9 @@ public class NodeRequestHandler {
             return ProtocolMessages.NodeResponse.okWithValue(request.requestId(), keyValueStore.get(request.key()));
         }
         if (type == MessageType.CLIENT_DUMP) {
+            if (isLeaderlessMode() && leaderlessCoordinator != null) {
+                return leaderlessCoordinator.handleDump(request.requestId());
+            }
             if (isMultiMode() && versionedStore != null) {
                 java.util.Map<String, VersionedValue> data = versionedStore.dumpVersioned();
                 java.util.Map<String, String> plainPayload = new java.util.HashMap<>();
@@ -106,6 +134,13 @@ public class NodeRequestHandler {
             return ProtocolMessages.NodeResponse.okWithPayload(request.requestId(), keyValueStore.dump());
         }
 
+        if (type == MessageType.CLIENT_DUMP_HINTS) {
+            if (leaderlessCoordinator != null) {
+                return leaderlessCoordinator.handleDumpHints(request.requestId());
+            }
+            return ProtocolMessages.NodeResponse.error(request.requestId(), ErrorCode.BAD_REQUEST, "Not in leaderless mode");
+        }
+
         return ProtocolMessages.NodeResponse.error(
                 request.requestId(),
                 ErrorCode.BAD_REQUEST,
@@ -116,6 +151,11 @@ public class NodeRequestHandler {
     private boolean isMultiMode() {
         ClusterConfig config = clusterState.getClusterConfig();
         return config != null && config.mode() == ProtocolConstants.ClusterMode.MULTI;
+    }
+
+    private boolean isLeaderlessMode() {
+        ClusterConfig config = clusterState.getClusterConfig();
+        return config != null && config.mode() == ProtocolConstants.ClusterMode.LEADERLESS;
     }
 
     private ProtocolMessages.NodeResponse handlePut(ProtocolMessages.ClientRequest request) {
@@ -204,6 +244,23 @@ public class NodeRequestHandler {
 
     public void handleReplicationAck(ProtocolMessages.ReplicationAck ack) {
         replicationCoordinator.handleReplicationAck(ack);
+    }
+
+    public ProtocolMessages.NodeResponse handleLeaderlessMessage(MessageType type, JsonNode root, String requestId) {
+        if (leaderlessCoordinator == null) {
+            return ProtocolMessages.NodeResponse.error(requestId, ErrorCode.BAD_REQUEST, "Leaderless mode not initialized");
+        }
+        switch (type) {
+            case REPL_WRITE: return leaderlessCoordinator.handleReplicationWrite(root, requestId);
+            case READ_QUERY: return leaderlessCoordinator.handleReadQuery(root, requestId);
+            case HINTED_HANDOFF_TRANSFER: return leaderlessCoordinator.handleHintedHandoffTransfer(root, requestId);
+            case RUN_HINTED_HANDOFF: return leaderlessCoordinator.handleRunHintedHandoff(requestId);
+            case MERKLE_ROOT_REQUEST: return leaderlessCoordinator.handleMerkleRootRequest(requestId);
+            case MERKLE_DIFF_REQUEST: return leaderlessCoordinator.handleMerkleDiffRequest(root, requestId);
+            case MERKLE_RECORDS_TRANSFER: return leaderlessCoordinator.handleMerkleRecordsTransfer(root, requestId);
+            case WIPE_DATA: return leaderlessCoordinator.handleWipeData(requestId);
+            default: return ProtocolMessages.NodeResponse.error(requestId, ErrorCode.BAD_REQUEST, "Unsupported leaderless message: " + type);
+        }
     }
 
     private boolean isLeaderNode() {

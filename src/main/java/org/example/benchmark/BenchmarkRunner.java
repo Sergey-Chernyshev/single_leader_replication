@@ -210,13 +210,15 @@ public class BenchmarkRunner {
             clusterConfig = new ClusterConfig(
                     benchmarkConfig.replicationMode(), benchmarkConfig.replicationFactor(),
                     benchmarkConfig.semiSyncAcks(), 0, 0,
-                    ClusterMode.MULTI, runtimeConfig.topology(), star, leaders
+                    ClusterMode.MULTI, runtimeConfig.topology(), star, leaders,
+                    Set.of(), Set.of(), 3, 3, ProtocolConstants.WriteQuorumMode.STRICT
             );
         } else {
             clusterConfig = new ClusterConfig(
                     benchmarkConfig.replicationMode(), benchmarkConfig.replicationFactor(),
                     benchmarkConfig.semiSyncAcks(), 0, 0,
-                    ClusterMode.SINGLE, Topology.MESH, null, Set.of()
+                    ClusterMode.SINGLE, Topology.MESH, null, Set.of(),
+                    Set.of(), Set.of(), 3, 3, ProtocolConstants.WriteQuorumMode.STRICT
             );
         }
 

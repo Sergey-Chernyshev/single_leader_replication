@@ -1,4 +1,4 @@
-# Distributed Key-Value Store: Single-Leader & Multi-Leader Replication
+# Distributed Key-Value Store: Single-Leader, Multi-Leader & Leaderless Replication
 
 ## Сборка
 
@@ -81,8 +81,9 @@ addNode node-5 127.0.0.1 7005
 
 | Команда | Описание |
 |---------|----------|
-| `setMode single` | Режим ДЗ2 — один лидер |
-| `setMode multi` | Режим ДЗ3 — несколько лидеров (первые 4 по алфавиту) |
+| `setMode single` | Режим ДЗ2 -- один лидер |
+| `setMode multi` | Режим ДЗ3 -- несколько лидеров (первые 4 по алфавиту) |
+| `setMode leaderless` | Режим ДЗ4 -- leaderless с кворумом (N=5) |
 | `setLeader <nodeId>` | Назначить лидера (только для single mode) |
 
 ### Топология репликации (multi mode)
@@ -102,6 +103,20 @@ addNode node-5 127.0.0.1 7005
 | `setRF <int>` | Replication Factor (single mode) |
 | `setSemiSyncAcks <int>` | Количество ACK для semi-sync (single mode) |
 | `setReplicationDelayMs <min> <max>` | Искусственная задержка репликации (оба режима) |
+
+### Leaderless-режим (ДЗ4)
+
+| Команда | Описание |
+|---------|----------|
+| `setHomeReplicas <nodeId1> ... <nodeId5>` | Назначить 5 home-реплик |
+| `setSpareNodes <nodeId1> <nodeId2>` | Назначить 2 spare-узла (для sloppy quorum) |
+| `setQuorum <W> <R>` | Установить кворум записи и чтения (W+R > 5) |
+| `setWriteQuorumMode strict\|sloppy` | Strict: только home-реплики. Sloppy: spare помогают при записи |
+| `showMerkleRoot [--target <nodeId>]` | Показать корень Merkle tree (SHA-256) |
+| `dumpHints [--target <nodeId>]` | Показать hints на spare-узле |
+| `wipeNodeData [--target <nodeId>]` | Полностью стереть данные узла (имитация сбоя) |
+| `runHintedHandoff` | Запустить передачу hints с spare на home-реплики |
+| `runAntiEntropyCluster` | Запустить cluster-wide anti-entropy (Merkle tree sync) |
 
 ### Операции с данными
 
@@ -157,6 +172,126 @@ OK
 
 > put y test --target node-5        # follower отклоняет
 ERROR NOT_LEADER_FOR_WRITE (leader=node-1)
+```
+
+---
+
+## Leaderless Mode (ДЗ4)
+
+### Архитектура
+
+Leaderless-режим использует **7 узлов**: 5 home-реплик (хранят данные) и 2 spare-узла (хранят hints при sloppy quorum). Нет выделенного лидера -- любой узел может выступать координатором запроса.
+
+**Координатор** -- узел, на который клиент отправляет запрос (`--target`). Координатор:
+- При **PUT**: рассылает запись параллельно всем home-репликам, ждет W подтверждений
+- При **GET**: опрашивает R home-реплик, возвращает значение с наибольшим Lamport clock
+
+### Модель данных
+
+`LeaderlessVersionedValue` -- запись с версионированием:
+- `value` -- значение
+- `lamport` -- Lamport timestamp
+- `nodeId` -- идентификатор узла-создателя
+- `operationId` -- UUID операции (для дедупликации)
+
+Запись принимается только если `isNewerThan(existing)` -- сначала сравнивается lamport, при равенстве -- nodeId лексикографически.
+
+### Кворум
+
+- **N = 5** (число home-реплик)
+- **W + R > N** (гарантирует пересечение кворумов чтения и записи)
+- Значения по умолчанию: W=3, R=3
+
+Два режима записи:
+- **Strict quorum** -- пишем только на home-реплики. Если W home-реплик недоступны, запись не проходит.
+- **Sloppy quorum** (только для записи) -- если часть home-реплик недоступна, spare-узлы принимают запись как **hint**.
+
+### Hinted Handoff
+
+При sloppy quorum spare-узел сохраняет запись как `HintRecord` с полем `intendedHomeNodeId`. Когда home-реплика восстанавливается, команда `runHintedHandoff` передает все накопленные hints на целевые home-реплики и очищает их на spare-узлах.
+
+### Async Read-Repair
+
+При кворумном чтении (GET) координатор получает ответы от R реплик. Если обнаруживает, что некоторые реплики имеют устаревшее значение (меньший Lamport clock), **асинхронно** отправляет им свежее значение. Клиент не ждет завершения repair.
+
+### Merkle Tree
+
+Для обнаружения расхождений используется Merkle tree:
+- **16 бакетов**: ключи распределяются по `hashCode() % 16`
+- **SHA-256** хеш для каждого бакета (конкатенация: `key|value|lamport|nodeId|operationId`)
+- Листовые хеши объединяются в бинарное дерево до единого root hash
+
+`showMerkleRoot` показывает корневой хеш. Если хеши совпадают -- данные идентичны.
+
+### Anti-Entropy
+
+`runAntiEntropyCluster` запускает попарное сравнение Merkle tree между всеми home-репликами:
+1. Сравнить root hash двух узлов
+2. Если различаются -- сравнить leaf hash каждого из 16 бакетов
+3. Для расходящихся бакетов -- передать все записи с более новыми версиями
+
+Это восстанавливает данные даже после полного wipe узла (`wipeNodeData`).
+
+### Быстрый старт: Leaderless Mode
+
+```
+> addNode node-1 127.0.0.1 8001
+> addNode node-2 127.0.0.1 8002
+> addNode node-3 127.0.0.1 8003
+> addNode node-4 127.0.0.1 8004
+> addNode node-5 127.0.0.1 8005
+> addNode node-6 127.0.0.1 8006
+> addNode node-7 127.0.0.1 8007
+> setMode leaderless
+Mode set to: LEADERLESS
+
+> setHomeReplicas node-1 node-2 node-3 node-4 node-5
+Home replicas set: [node-1, node-2, node-3, node-4, node-5]
+
+> setSpareNodes node-6 node-7
+Spare nodes set: [node-6, node-7]
+
+> setQuorum 3 3
+Quorum set: W=3, R=3
+
+> put mykey hello --target node-1
+OK
+
+> getAll mykey
+  node-1: value=hello lamport=1 nodeId=node-1
+  node-2: value=hello lamport=1 nodeId=node-1
+  node-3: value=hello lamport=1 nodeId=node-1
+  node-4: value=hello lamport=1 nodeId=node-1
+  node-5: value=hello lamport=1 nodeId=node-1
+
+> showMerkleRoot --target node-1
+MerkleRoot: a1b2c3d4...
+
+> showMerkleRoot --target node-5
+MerkleRoot: a1b2c3d4...       ← совпадает, данные в sync
+```
+
+### Запуск 7 узлов для leaderless
+
+```bash
+for i in 1 2 3 4 5 6 7; do $APP node --nodeId node-$i --port 800$i & done
+```
+
+### Настройка кластера (копировать в CLI)
+
+```
+addNode node-1 127.0.0.1 8001
+addNode node-2 127.0.0.1 8002
+addNode node-3 127.0.0.1 8003
+addNode node-4 127.0.0.1 8004
+addNode node-5 127.0.0.1 8005
+addNode node-6 127.0.0.1 8006
+addNode node-7 127.0.0.1 8007
+setMode leaderless
+setHomeReplicas node-1 node-2 node-3 node-4 node-5
+setSpareNodes node-6 node-7
+setQuorum 3 3
+setWriteQuorumMode strict
 ```
 
 ---
@@ -272,34 +407,39 @@ setReplicationDelayMs 0 0
 src/main/java/org/example/
 ├── Main.java                              # Точка входа (node / cli / benchmark)
 ├── protocol/
-│   ├── ProtocolConstants.java             # Enums: MessageType, ClusterMode, Topology, ErrorCode
-│   ├── ClusterConfig.java                 # Конфиг: mode, topology, starCenter, leaderNodeIds, delays
+│   ├── ProtocolConstants.java             # Enums: MessageType, ClusterMode, Topology, ErrorCode, WriteQuorumMode
+│   ├── ClusterConfig.java                 # Конфиг: mode, topology, quorum, homeReplicas, spareNodes
 │   ├── ProtocolMessages.java              # Records: ClientRequest, ReplicationEvent, Version, NodeResponse
-│   └── ProtocolValidator.java             # Валидация запросов и конфигурации
+│   └── ProtocolValidator.java             # Валидация запросов и конфигурации (вкл. leaderless W+R>5)
 ├── cluster/
 │   ├── ClusterState.java                  # Состояние кластера (members, leader, config)
 │   └── NodeEndpoint.java                  # Record (nodeId, host, port)
 ├── node/
 │   ├── NodeApp.java                       # Инициализация узла
-│   ├── NodeRequestHandler.java            # Обработка запросов (single/multi routing)
+│   ├── NodeRequestHandler.java            # Обработка запросов (single/multi/leaderless routing)
 │   ├── storage/
 │   │   ├── KeyValueStore.java             # Интерфейс (put/get/dump)
-│   │   ├── VersionedKeyValueStore.java    # Реализация с LWW (putIfNewer)
+│   │   ├── VersionedKeyValueStore.java    # Реализация с LWW (single/multi mode)
 │   │   ├── VersionedValue.java            # Record (value, lamport, nodeId) + isNewerThan()
-│   │   └── LamportClock.java             # Потокобезопасный Lamport-счётчик
+│   │   ├── LamportClock.java             # Потокобезопасный Lamport-счётчик
+│   │   ├── LeaderlessStore.java           # ConcurrentHashMap хранилище для leaderless (putIfNewer)
+│   │   ├── LeaderlessVersionedValue.java  # Record (value, lamport, nodeId, operationId)
+│   │   ├── HintStore.java                 # Хранилище hints для sloppy quorum (CopyOnWriteArrayList)
+│   │   ├── HintRecord.java               # Record (key, value, lamport, nodeId, opId, intendedHomeNodeId)
+│   │   └── MerkleTree.java               # 16-бакетный Merkle tree (SHA-256) для anti-entropy
 │   └── network/
 │       ├── NodeTcpServer.java             # TCP-сервер
 │       └── JsonLineCodec.java             # JSON-сериализация
 ├── replication/
 │   ├── DefaultReplicationCoordinator.java # Single-leader репликация (ДЗ2)
-│   ├── MultiLeaderReplicationCoordinator.java # Multi-leader: PUT + forwarding
-│   ├── TopologyRouter.java                # Mesh / Ring / Star — кому слать
+│   ├── MultiLeaderReplicationCoordinator.java # Multi-leader: PUT + forwarding (ДЗ3)
+│   ├── TopologyRouter.java                # Mesh / Ring / Star -- кому слать
 │   └── ReplicationRpcClient.java          # TCP-клиент для REPL_PUT
 ├── cli/
-│   ├── CliApp.java                        # Все CLI-команды
-│   └── CliNodeClient.java                 # TCP-клиент CLI → Node
+│   ├── CliApp.java                        # Все CLI-команды (single/multi/leaderless)
+│   └── CliNodeClient.java                 # TCP-клиент CLI -> Node
 └── benchmark/
-    └── BenchmarkRunner.java               # Бенчмарки (12 сценариев)
+    └── BenchmarkRunner.java               # Бенчмарки
 ```
 
 ---
@@ -330,6 +470,22 @@ JSON Lines over TCP. Одно JSON-сообщение на строку.
 - `originNodeId` — кто создал запись (не меняется)
 - `sourceNodeId` — кто переслал (меняется при каждом хопе)
 - `version` — оригинальная версия (не меняется)
+
+### Leaderless-сообщения (ДЗ4)
+```json
+{"type":"REPL_WRITE","operationId":"uuid","key":"x","value":"hello","lamport":5,"nodeId":"node-1"}
+{"type":"REPL_WRITE_ACK","operationId":"uuid","status":"OK"}
+{"type":"READ_QUERY","requestId":"uuid","key":"x"}
+{"type":"READ_RESPONSE","requestId":"uuid","key":"x","value":"hello","lamport":5,"nodeId":"node-1"}
+{"type":"HINTED_HANDOFF_TRANSFER","key":"x","value":"hello","lamport":5,"nodeId":"node-1","operationId":"uuid","intendedHomeNodeId":"node-3"}
+{"type":"MERKLE_ROOT_REQUEST","requestId":"uuid"}
+{"type":"MERKLE_ROOT_RESPONSE","requestId":"uuid","rootHash":"a1b2c3..."}
+{"type":"MERKLE_DIFF_REQUEST","requestId":"uuid","leafHashes":{"0":"hash0","1":"hash1",...}}
+{"type":"MERKLE_DIFF_RESPONSE","requestId":"uuid","differingBuckets":[0,3,7]}
+{"type":"MERKLE_RECORDS_TRANSFER","records":[...]}
+{"type":"WIPE_DATA","requestId":"uuid"}
+{"type":"RUN_HINTED_HANDOFF","requestId":"uuid"}
+```
 
 ### Ответы
 ```json
@@ -424,7 +580,7 @@ $APP benchmark \
 | Файл | Описание |
 |------|----------|
 | `README.md` | Этот файл |
-| `demo-scenario.md` | 5 демонстрационных сценариев с командами |
+| `demo-scenario.md` | 5 демонстрационных сценариев для leaderless-режима (ДЗ4) |
 | `report.md` | Результаты бенчмарков и анализ |
 | `argumentation.md` | Аргументация дизайн-решений |
 | `defense-guide.md` | Гайд по защите со ссылками на код |

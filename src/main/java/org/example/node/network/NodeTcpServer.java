@@ -123,6 +123,31 @@ public class NodeTcpServer {
                 return ProtocolMessages.NodeResponse.ok(responseRequestId);
             }
 
+            if (messageType == MessageType.REPL_WRITE) {
+                return requestHandler.handleLeaderlessMessage(messageType, root, requestId);
+            }
+            if (messageType == MessageType.READ_QUERY) {
+                return requestHandler.handleLeaderlessMessage(messageType, root, requestId);
+            }
+            if (messageType == MessageType.HINTED_HANDOFF_TRANSFER) {
+                return requestHandler.handleLeaderlessMessage(messageType, root, requestId);
+            }
+            if (messageType == MessageType.RUN_HINTED_HANDOFF) {
+                return requestHandler.handleLeaderlessMessage(messageType, root, requestId);
+            }
+            if (messageType == MessageType.MERKLE_ROOT_REQUEST) {
+                return requestHandler.handleLeaderlessMessage(messageType, root, requestId);
+            }
+            if (messageType == MessageType.MERKLE_DIFF_REQUEST) {
+                return requestHandler.handleLeaderlessMessage(messageType, root, requestId);
+            }
+            if (messageType == MessageType.MERKLE_RECORDS_TRANSFER) {
+                return requestHandler.handleLeaderlessMessage(messageType, root, requestId);
+            }
+            if (messageType == MessageType.WIPE_DATA) {
+                return requestHandler.handleLeaderlessMessage(messageType, root, requestId);
+            }
+
             return ProtocolMessages.NodeResponse.error(
                     requestId,
                     ErrorCode.BAD_REQUEST,
@@ -138,6 +163,7 @@ public class NodeTcpServer {
     private boolean isClientMessage(MessageType type) {
         return type == MessageType.CLIENT_PUT
                 || type == MessageType.CLIENT_GET
-                || type == MessageType.CLIENT_DUMP;
+                || type == MessageType.CLIENT_DUMP
+                || type == MessageType.CLIENT_DUMP_HINTS;
     }
 }

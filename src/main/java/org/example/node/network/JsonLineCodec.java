@@ -219,6 +219,19 @@ public class JsonLineCodec {
 
         Set<String> leaderNodeIds = parseStringSet(clusterConfigNode.get("leaderNodeIds"));
 
+        Set<String> homeReplicaIds = parseStringSet(clusterConfigNode.get("homeReplicaIds"));
+        Set<String> spareNodeIds = parseStringSet(clusterConfigNode.get("spareNodeIds"));
+        int writeQuorum = readIntOrZero(clusterConfigNode, "writeQuorum");
+        if (writeQuorum == 0) writeQuorum = 3;
+        int readQuorum = readIntOrZero(clusterConfigNode, "readQuorum");
+        if (readQuorum == 0) readQuorum = 3;
+
+        String rawWriteQuorumMode = readText(clusterConfigNode, "writeQuorumMode");
+        ProtocolConstants.WriteQuorumMode writeQuorumMode = ProtocolConstants.WriteQuorumMode.STRICT;
+        if (rawWriteQuorumMode != null && !rawWriteQuorumMode.isBlank()) {
+            try { writeQuorumMode = ProtocolConstants.WriteQuorumMode.valueOf(rawWriteQuorumMode); } catch (Exception ignored) {}
+        }
+
         return new ClusterConfig(
                 replicationMode,
                 replicationFactor,
@@ -228,7 +241,12 @@ public class JsonLineCodec {
                 clusterMode,
                 topology,
                 starCenterId,
-                leaderNodeIds
+                leaderNodeIds,
+                homeReplicaIds,
+                spareNodeIds,
+                writeQuorum,
+                readQuorum,
+                writeQuorumMode
         );
     }
 

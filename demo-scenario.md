@@ -1,6 +1,6 @@
-# Demo Scenarios — Multi-Leader Replication
+# Demo Scenarios -- Leaderless Replication (ДЗ4)
 
-Step-by-step demonstration scripts for the homework requirements.
+Пошаговые сценарии для демонстрации leaderless-режима с кворумом, sloppy quorum, hinted handoff, read-repair и Merkle tree anti-entropy.
 
 ```
 APP=build/install/single_leader_replication/bin/single_leader_replication
@@ -8,373 +8,425 @@ APP=build/install/single_leader_replication/bin/single_leader_replication
 
 ---
 
-## Scenario 1 — Conflict on One Key (LWW Convergence)
+## Сценарий 1 -- Strict quorum и stale read
 
-**Goal:** Show concurrent PUTs of the same key on two different leaders, observe
-divergence immediately after, then observe LWW (Last-Write-Wins) convergence once
-replication completes.
+**Цель:** показать, что при strict quorum (W=3, R=3) запись подтверждается после получения W ответов от home-реплик. Если добавить задержку репликации, часть реплик может быть stale в момент чтения, но кворумное чтение (R=3) всегда возвращает свежее значение, а read-repair подтягивает отстающие реплики.
 
-### Setup — open 11 terminals
+### Подготовка кластера
 
-**Terminals 1–10: start nodes (ports 9101–9110)**
+Запустить 7 узлов в отдельных терминалах:
 
 ```bash
-$APP node --nodeId node-1  --port 9101
-$APP node --nodeId node-2  --port 9102
-$APP node --nodeId node-3  --port 9103
-$APP node --nodeId node-4  --port 9104
-$APP node --nodeId node-5  --port 9105
-$APP node --nodeId node-6  --port 9106
-$APP node --nodeId node-7  --port 9107
-$APP node --nodeId node-8  --port 9108
-$APP node --nodeId node-9  --port 9109
-$APP node --nodeId node-10 --port 9110
+$APP node --nodeId node-1 --host 127.0.0.1 --port 8001
+$APP node --nodeId node-2 --host 127.0.0.1 --port 8002
+$APP node --nodeId node-3 --host 127.0.0.1 --port 8003
+$APP node --nodeId node-4 --host 127.0.0.1 --port 8004
+$APP node --nodeId node-5 --host 127.0.0.1 --port 8005
+$APP node --nodeId node-6 --host 127.0.0.1 --port 8006
+$APP node --nodeId node-7 --host 127.0.0.1 --port 8007
 ```
 
-**Terminal 11: CLI REPL**
+Запустить CLI в 8-м терминале:
 
 ```bash
 $APP cli
 ```
 
-### CLI commands
+### Команды CLI
 
 ```text
-# Register all nodes
-addNode node-1  127.0.0.1 9101
-addNode node-2  127.0.0.1 9102
-addNode node-3  127.0.0.1 9103
-addNode node-4  127.0.0.1 9104
-addNode node-5  127.0.0.1 9105
-addNode node-6  127.0.0.1 9106
-addNode node-7  127.0.0.1 9107
-addNode node-8  127.0.0.1 9108
-addNode node-9  127.0.0.1 9109
-addNode node-10 127.0.0.1 9110
+# Зарегистрировать все 7 узлов
+addNode node-1 127.0.0.1 8001
+addNode node-2 127.0.0.1 8002
+addNode node-3 127.0.0.1 8003
+addNode node-4 127.0.0.1 8004
+addNode node-5 127.0.0.1 8005
+addNode node-6 127.0.0.1 8006
+addNode node-7 127.0.0.1 8007
 
-# Switch to multi-leader mode
-setMode multi
+# Переключиться в leaderless-режим
+setMode leaderless
 
-# Slow down replication so divergence is visible
-setReplicationDelayMs 2000 2000
+# Назначить home-реплики и spare-узлы
+setHomeReplicas node-1 node-2 node-3 node-4 node-5
+setSpareNodes node-6 node-7
 
-# Write the same key from two different leaders at the same time
-put x valueA --target node-1
-put x valueB --target node-2
+# Установить кворум W=3, R=3 (W+R=6 > N=5)
+setQuorum 3 3
 
-# Immediately read from all nodes — expect divergence
-getAll x
-```
+# Режим strict quorum (пишем только на home-реплики)
+setWriteQuorumMode strict
 
-Wait ~3 seconds for replication to complete, then:
+# Добавить задержку репликации для наглядности stale read
+setReplicationDelayMs 2000 3000
 
-```text
-# Expect all nodes to show the same winner
-getAll x
-```
+# Записать значение (координатор — node-1)
+put mykey hello --target node-1
 
-### Expected output
+# Сразу прочитать — часть реплик еще не получила значение,
+# но кворумное чтение вернет свежее значение от тех, кто уже записал
+get mykey --target node-2
 
-Immediately after the two PUTs `getAll x` should show different values across nodes:
-- Some nodes show `valueA` (received from node-1 first)
-- Some nodes show `valueB` (received from node-2 first)
-- Some nodes may show no value yet
+# Посмотреть состояние ключа на ВСЕХ узлах — видим разницу
+getAll mykey
 
-After waiting, `getAll x` should show the **same value on every node**. The winner
-is determined by LWW rules:
-1. The write with the **higher Lamport timestamp** wins.
-2. If Lamport timestamps are equal, the write from the **higher nodeId** wins
-   (e.g. `node-2` beats `node-1`).
+# Подождать ~5 секунд, пока задержка репликации пройдет
 
-### Explanation
+# Прочитать снова — теперь все реплики имеют значение
+get mykey --target node-3
 
-Multi-leader replication allows any leader to accept writes simultaneously. When
-two leaders write the same key concurrently the cluster temporarily holds
-conflicting values (divergence). The conflict-resolution strategy here is
-Last-Write-Wins based on Lamport clocks: every node eventually applies the same
-winner, reaching convergence.
+# Показать состояние ключа на всех узлах — все в sync
+getAll mykey
 
----
-
-## Scenario 2 — Replication Lag and Stale Read
-
-**Goal:** Show that a follower/replica can return a stale (old or null) value
-immediately after a write, and then return the correct value once replication
-catches up.
-
-### Setup — same 10-node cluster as Scenario 1 (or restart it)
-
-Start nodes and register them exactly as in Scenario 1, then:
-
-### CLI commands
-
-```text
-setMode multi
-# Set a large replication delay so lag is clearly observable
-setReplicationDelayMs 3000 3000
-
-# Write on node-1
-put lagkey hello --target node-1
-
-# Immediately read from node-2 — replication has not arrived yet
-get lagkey --target node-2
-```
-
-Expected: `null` or no value (stale read).
-
-Wait ~4 seconds, then:
-
-```text
-# Replication should have completed by now
-get lagkey --target node-2
-get lagkey --target node-5
-```
-
-Expected: `hello` on both nodes.
-
-### Expected output
-
-```
-> get lagkey --target node-2
-null                          ← stale read, replication in flight
-
-# (after waiting ~4 s)
-
-> get lagkey --target node-2
-hello                         ← value arrived
-
-> get lagkey --target node-5
-hello
-```
-
-### Explanation
-
-Asynchronous (or delayed) replication means a write is acknowledged to the client
-before all replicas have applied it. A client reading from a replica that has not
-yet received the update sees a stale (possibly null) value. This is the
-read-your-writes / monotonic-read problem in eventually-consistent systems. After
-the replication delay elapses the replicas converge and all reads return the
-correct value.
-
----
-
-## Scenario 3 — Mesh vs Ring Topology (Convergence Speed)
-
-**Goal:** Demonstrate that a mesh topology converges faster than a ring topology
-because in a mesh every node receives the write directly, whereas in a ring the
-write must travel hop-by-hop.
-
-### Setup — same 10-node cluster
-
-Start nodes and register them as in Scenario 1, then:
-
-### CLI commands — Mesh
-
-```text
-setMode multi
-setReplicationDelayMs 500 500
-setTopology mesh
-
-# Write and immediately read from all nodes
-put topokey mesh-value --target node-1
-getAll topokey
-```
-
-Expected: most (or all) nodes already show `mesh-value` after one hop.
-
-### CLI commands — Ring
-
-```text
-setTopology ring
-
-# Write a different value and immediately read from all nodes
-put topokey ring-value --target node-1
-getAll topokey
-```
-
-Expected: nodes further along the ring (node-7, node-8, node-9, node-10) still
-show the old `mesh-value` because the update has not propagated that far yet.
-
-Wait for full convergence:
-
-```text
-# After enough hops * 500ms have elapsed
-getAll topokey
-```
-
-Expected: all nodes show `ring-value`.
-
-### Expected output
-
-After the mesh PUT, `getAll topokey` shows all nodes at `mesh-value` almost
-immediately.
-
-After the ring PUT, `getAll topokey` shows nodes near the writer at `ring-value`
-while distant nodes still display `mesh-value`. A second `getAll` after waiting
-shows full convergence.
-
-### Explanation
-
-In a **mesh** topology every leader replicates directly to every other leader — O(1)
-hops regardless of cluster size. In a **ring** topology each leader only forwards to
-its immediate successor, so a write must traverse N−1 hops to reach all nodes. With
-a non-zero replication delay this means ring convergence time scales linearly with
-cluster size.
-
----
-
-## Scenario 4 — Star Topology: Center Node as Bottleneck / SPOF
-
-**Goal:** Show that in a star topology all replication passes through the center
-node. Stopping the center node prevents writes from reaching any other node.
-
-### Setup — 5 nodes (simpler to demonstrate)
-
-**Terminals 1–5: start nodes**
-
-```bash
-$APP node --nodeId node-1 --port 9101
-$APP node --nodeId node-2 --port 9102
-$APP node --nodeId node-3 --port 9103
-$APP node --nodeId node-4 --port 9104
-$APP node --nodeId node-5 --port 9105
-```
-
-**Terminal 6: CLI REPL**
-
-```bash
-$APP cli
-```
-
-### CLI commands
-
-```text
-addNode node-1 127.0.0.1 9101
-addNode node-2 127.0.0.1 9102
-addNode node-3 127.0.0.1 9103
-addNode node-4 127.0.0.1 9104
-addNode node-5 127.0.0.1 9105
-
-setMode multi
-setTopology star
-setStarCenter node-3
+# Убрать задержку
 setReplicationDelayMs 0 0
 
-# Normal write — replication goes through node-3 to everyone
-put starkey before-kill --target node-1
-getAll starkey
+# Финальная проверка — после read-repair все реплики должны быть в sync
+getAll mykey
 ```
 
-Expected: all nodes show `before-kill`.
+### Ожидаемый результат
 
-Now **kill node-3** (press Ctrl+C in terminal 3).
+1. Первый `get mykey` возвращает `hello` -- кворумное чтение опрашивает R=3 реплик и берет самую свежую по Lamport clock.
+2. Первый `getAll mykey` показывает, что часть реплик (например, node-4, node-5) еще не имеют значения (stale) из-за задержки.
+3. После ожидания `getAll mykey` показывает `hello` на всех 5 home-репликах.
+4. Координатор при чтении обнаруживает stale реплики и выполняет **async read-repair** -- отправляет им свежее значение.
 
-```text
-# Write again — node-3 is dead, replication cannot be forwarded
-put starkey after-kill --target node-1
-getAll starkey
-```
+### Пояснение
 
-Expected: only `node-1` shows `after-kill`; all other nodes still show `before-kill`
-because node-3 (the hub) is unreachable and cannot relay the update.
-
-### Expected output
-
-```
-# Before kill
-> getAll starkey
-node-1  before-kill  lamport=1
-node-2  before-kill  lamport=1
-node-3  before-kill  lamport=1
-node-4  before-kill  lamport=1
-node-5  before-kill  lamport=1
-
-# node-3 killed
-
-# After kill
-> getAll starkey
-node-1  after-kill   lamport=2   ← writer has new value
-node-2  before-kill  lamport=1   ← stale, hub is dead
-node-3  (unreachable)
-node-4  before-kill  lamport=1   ← stale
-node-5  before-kill  lamport=1   ← stale
-```
-
-### Explanation
-
-A star topology routes all replication traffic through a single center node
-(hub). This creates a **Single Point of Failure**: if the hub crashes, no replica
-receives new writes even though the writing node itself is healthy. The hub is
-also a throughput bottleneck because every write must traverse it twice (writer →
-hub → target).
+В leaderless-режиме нет выделенного лидера. Координатор (узел, принимающий запрос от клиента) рассылает запись параллельно всем home-репликам и ждет W подтверждений. При чтении координатор опрашивает R реплик и возвращает значение с наибольшим Lamport clock. Если W+R > N, кворумы чтения и записи пересекаются, что гарантирует получение свежего значения. Read-repair автоматически подтягивает отстающие реплики.
 
 ---
 
-## Scenario 5 — Ring Topology Breaks Without removeNode
+## Сценарий 2 -- Sloppy quorum + hinted handoff
 
-**Goal:** Show that killing a node in the middle of a ring without calling
-`removeNode` breaks the ring chain. Writes propagate only to nodes that come
-before the dead node in the ring order.
+**Цель:** показать, что при недоступности одной home-реплики sloppy quorum позволяет записать данные на spare-узел в виде hint. После восстановления home-реплики hinted handoff передает ей накопленные hints.
 
-### Setup — same 5-node cluster as Scenario 4
+### Подготовка
 
-Restart node-3 if it was stopped, and reconfigure:
+Использовать кластер из Сценария 1 (7 узлов уже запущены).
+
+### Команды CLI
 
 ```text
-setTopology ring
+# Убедиться в leaderless-режиме
+setMode leaderless
+setHomeReplicas node-1 node-2 node-3 node-4 node-5
+setSpareNodes node-6 node-7
+setQuorum 3 3
+
+# Переключиться на sloppy quorum (при записи spare-узлы могут помогать)
+setWriteQuorumMode sloppy
+
+# Убрать задержку для чистоты эксперимента
 setReplicationDelayMs 0 0
 
-# Verify ring is intact
-put ringkey before-break --target node-1
-getAll ringkey
+# Записать начальное значение
+put sloppykey initial --target node-1
+getAll sloppykey
 ```
 
-Expected: all 5 nodes show `before-break`.
-
-Now **kill node-3** (Ctrl+C in terminal 3) **without** calling `removeNode`.
+Теперь **убить node-5** (Ctrl+C в терминале node-5):
 
 ```text
-# Write from node-1 — node-1 → node-2 → node-3 (dead) → chain stops
-put ringkey after-break --target node-1
-getAll ringkey
+# Убрать node-5 из кластера (имитация недоступности)
+removeNode node-5
+
+# Записать новое значение — sloppy quorum использует spare-узел вместо node-5
+put sloppykey updated --target node-1
+
+# Проверить: данные записаны на оставшиеся home-реплики + spare
+getAll sloppykey
+
+# Посмотреть hints на spare-узлах (node-6 или node-7 хранит hint для node-5)
+dumpHints --target node-6
+dumpHints --target node-7
 ```
 
-Expected:
-- `node-1` and `node-2` show `after-break` (they are before node-3 in the ring)
-- `node-3` is unreachable
-- `node-4` and `node-5` still show `before-break` (they are after node-3, never
-  receive the update)
+**Перезапустить node-5:**
 
-### Expected output
-
-```
-# Before break — all nodes in sync
-> getAll ringkey
-node-1  before-break  lamport=1
-node-2  before-break  lamport=1
-node-3  before-break  lamport=1
-node-4  before-break  lamport=1
-node-5  before-break  lamport=1
-
-# node-3 killed (no removeNode called)
-
-# After break
-> getAll ringkey
-node-1  after-break   lamport=2   ← writer
-node-2  after-break   lamport=2   ← received from node-1
-node-3  (unreachable)             ← dead, chain stops here
-node-4  before-break  lamport=1   ← never received update
-node-5  before-break  lamport=1   ← never received update
+```bash
+$APP node --nodeId node-5 --host 127.0.0.1 --port 8005
 ```
 
-Compare with the correct approach: calling `removeNode node-3` first would
-re-link the ring so that `node-2` forwards directly to `node-4`, allowing all
-surviving nodes to converge.
+Вернуть node-5 в кластер:
 
-### Explanation
+```text
+# Вернуть node-5
+addNode node-5 127.0.0.1 8005
 
-In a ring topology each node forwards to exactly one successor. If a node dies
-without being removed from the cluster's node list, its predecessor still tries
-to send to it and the forward chain terminates. Nodes that follow the dead node
-in ring order are permanently cut off from new writes until the dead node is
-explicitly removed with `removeNode` and the ring is repaired.
+# Проверить: node-5 пока не имеет обновленного значения
+dump --target node-5
+
+# Запустить hinted handoff — spare-узлы передают hints восстановленной реплике
+runHintedHandoff
+
+# Проверить: node-5 получил данные из hints
+dump --target node-5
+getAll sloppykey
+
+# Проверить: hints очищены
+dumpHints --target node-6
+dumpHints --target node-7
+```
+
+### Ожидаемый результат
+
+1. После `removeNode node-5` запись `put sloppykey updated` проходит успешно -- sloppy quorum использует spare-узел (node-6 или node-7) вместо недоступной home-реплики.
+2. `dumpHints` на spare-узле показывает hint с `intendedHomeNodeId=node-5`.
+3. После `addNode node-5` и `runHintedHandoff` spare-узел передает hint на node-5.
+4. `dump --target node-5` показывает `sloppykey=updated`.
+5. `dumpHints` на spare-узлах теперь пуст.
+
+### Пояснение
+
+Sloppy quorum -- это расширение strict quorum, которое при недоступности части home-реплик позволяет временно записывать данные на spare-узлы. Spare-узлы хранят эти записи как **hints** (подсказки), помеченные `intendedHomeNodeId` -- идентификатором реплики, которой данные предназначены. Когда home-реплика восстанавливается, **hinted handoff** передает ей все накопленные hints. Sloppy quorum повышает доступность записи (write availability), но **не гарантирует** кворум чтения (R ответов от home-реплик), поэтому используется только для записи.
+
+---
+
+## Сценарий 3 -- Cluster-wide anti-entropy (Merkle tree)
+
+**Цель:** показать, что Merkle tree позволяет обнаружить расхождение данных между репликами и синхронизировать их через cluster-wide anti-entropy. Используется 16 бакетов с SHA-256 хешами.
+
+### Подготовка
+
+Использовать кластер из Сценария 1 (7 узлов, перезапустить если нужно).
+
+### Команды CLI
+
+```text
+# Настроить кластер
+setMode leaderless
+setHomeReplicas node-1 node-2 node-3 node-4 node-5
+setSpareNodes node-6 node-7
+setQuorum 3 3
+setWriteQuorumMode strict
+setReplicationDelayMs 0 0
+
+# Записать несколько ключей (всё синхронно, без задержки)
+put key1 alpha --target node-1
+put key2 beta --target node-2
+put key3 gamma --target node-3
+
+# Убедиться, что все реплики в sync
+getAll key1
+getAll key2
+getAll key3
+
+# Посмотреть корень Merkle tree на нескольких узлах — должны совпадать
+showMerkleRoot --target node-1
+showMerkleRoot --target node-2
+showMerkleRoot --target node-3
+```
+
+Теперь создадим расхождение с помощью задержки:
+
+```text
+# Добавить задержку репликации
+setReplicationDelayMs 5000 5000
+
+# Записать новое значение — из-за задержки реплики разойдутся
+put key1 alpha-v2 --target node-1
+
+# Сразу проверить Merkle root — должны отличаться
+showMerkleRoot --target node-1
+showMerkleRoot --target node-4
+showMerkleRoot --target node-5
+```
+
+Ожидаемый результат: Merkle root на node-1 отличается от node-4 и node-5 (запись еще не дошла).
+
+```text
+# Убрать задержку
+setReplicationDelayMs 0 0
+
+# Подождать ~6 секунд, чтобы задержанные реплики дошли, ИЛИ запустить anti-entropy
+
+# Запустить cluster-wide anti-entropy — синхронизировать все реплики
+runAntiEntropyCluster
+
+# Проверить: все Merkle root теперь совпадают
+showMerkleRoot --target node-1
+showMerkleRoot --target node-2
+showMerkleRoot --target node-3
+showMerkleRoot --target node-4
+showMerkleRoot --target node-5
+
+# Данные тоже в sync
+getAll key1
+```
+
+### Ожидаемый результат
+
+1. До расхождения: `showMerkleRoot` возвращает одинаковый хеш на всех home-репликах.
+2. После записи с задержкой: хеши различаются (node-1 имеет новое значение, остальные -- старое).
+3. После `runAntiEntropyCluster`: все хеши снова одинаковы, данные синхронизированы.
+
+### Пояснение
+
+Merkle tree строится по данным хранилища: ключи распределяются в 16 бакетов по `hashCode() % 16`, для каждого бакета вычисляется SHA-256 хеш всех записей (ключ|значение|lamport|nodeId|operationId). Листовые хеши объединяются в бинарное дерево до корня. При anti-entropy два узла сравнивают Merkle root: если различаются -- сравнивают листовые хеши бакетов, находят расходящиеся бакеты и обмениваются только нужными записями. Это значительно экономит трафик по сравнению с полной синхронизацией.
+
+---
+
+## Сценарий 4 -- Recovery wiped home-реплики
+
+**Цель:** показать, что если home-реплика полностью потеряла данные (wipe), anti-entropy восстанавливает её из оставшихся реплик.
+
+### Подготовка
+
+Использовать кластер из Сценария 1 (7 узлов).
+
+### Команды CLI
+
+```text
+# Настроить кластер
+setMode leaderless
+setHomeReplicas node-1 node-2 node-3 node-4 node-5
+setSpareNodes node-6 node-7
+setQuorum 3 3
+setWriteQuorumMode strict
+setReplicationDelayMs 0 0
+
+# Записать несколько ключей
+put recoverA value1 --target node-1
+put recoverB value2 --target node-2
+put recoverC value3 --target node-3
+put recoverD value4 --target node-1
+put recoverE value5 --target node-2
+
+# Убедиться, что все реплики имеют данные
+clusterDump
+
+# Посмотреть Merkle root — все совпадают
+showMerkleRoot --target node-1
+showMerkleRoot --target node-3
+
+# Полностью стереть данные на node-3 (имитация потери диска)
+wipeNodeData --target node-3
+
+# Проверить: node-3 пуст
+dump --target node-3
+
+# Merkle root теперь отличается
+showMerkleRoot --target node-1
+showMerkleRoot --target node-3
+
+# Запустить anti-entropy для восстановления
+runAntiEntropyCluster
+
+# Проверить: node-3 восстановлен
+dump --target node-3
+
+# Merkle root снова совпадают
+showMerkleRoot --target node-1
+showMerkleRoot --target node-3
+
+# Все ключи доступны
+getAll recoverA
+getAll recoverB
+getAll recoverC
+getAll recoverD
+getAll recoverE
+```
+
+### Ожидаемый результат
+
+1. `wipeNodeData --target node-3` очищает хранилище node-3.
+2. `dump --target node-3` показывает `<empty>`.
+3. `showMerkleRoot` на node-3 отличается от node-1 (все 16 бакетов пусты vs заполненные).
+4. `runAntiEntropyCluster` сравнивает Merkle tree попарно, обнаруживает все расходящиеся бакеты и отправляет записи на node-3.
+5. После anti-entropy `dump --target node-3` показывает все 5 ключей.
+6. Merkle root на всех home-репликах снова одинаковы.
+
+### Пояснение
+
+Anti-entropy -- это фоновый (или ручной) механизм синхронизации, который гарантирует eventual consistency даже после полной потери данных на одной из реплик. Узлы сравнивают Merkle root, затем leaf-хеши бакетов, и передают записи только из расходящихся бакетов. При полном wipe все 16 бакетов будут различаться, и все данные будут переданы -- это эквивалент полной репликации, но сам механизм остается бакетным (не поключевым).
+
+---
+
+## Сценарий 5 -- Smoke-check старых режимов (single + multi)
+
+**Цель:** убедиться, что добавление leaderless-режима не сломало существующие режимы single-leader и multi-leader.
+
+### Подготовка
+
+Использовать кластер из Сценария 1 (7 узлов, или можно перезапустить). Достаточно 5 узлов.
+
+### Проверка single-leader
+
+```text
+# Переключиться в single-leader режим
+setMode single
+
+# Назначить лидера
+setLeader node-1
+
+# Настроить репликацию
+setReplication async
+setRF 3
+setReplicationDelayMs 0 0
+
+# Записать через лидера — должно пройти
+put single_test hello_single --target node-1
+
+# Прочитать с follower — данные реплицированы
+get single_test --target node-2
+get single_test --target node-3
+
+# Записать через follower — должна быть ошибка NOT_LEADER
+put single_fail value --target node-2
+
+# Проверить все узлы
+getAll single_test
+```
+
+### Проверка multi-leader
+
+```text
+# Переключиться в multi-leader режим
+setMode multi
+
+# Проверить лидеров
+listNodes
+
+# Записать через разных лидеров
+put multi_key1 valueA --target node-1
+put multi_key2 valueB --target node-2
+
+# Прочитать данные — реплицированы на все узлы
+getAll multi_key1
+getAll multi_key2
+
+# Записать через follower — ошибка
+put multi_fail value --target node-5
+
+# Конфликт на одном ключе — LWW разрешает
+put conflict_key first --target node-1
+put conflict_key second --target node-2
+getAll conflict_key
+```
+
+### Возврат в leaderless
+
+```text
+# Вернуться в leaderless
+setMode leaderless
+setHomeReplicas node-1 node-2 node-3 node-4 node-5
+setSpareNodes node-6 node-7
+setQuorum 3 3
+setWriteQuorumMode strict
+
+# Проверить leaderless работает
+put back_to_leaderless works --target node-1
+getAll back_to_leaderless
+```
+
+### Ожидаемый результат
+
+1. **Single mode:** `put` через лидера возвращает OK, `put` через follower возвращает NOT_LEADER. GET на follower возвращает реплицированное значение.
+2. **Multi mode:** `put` через любого лидера возвращает OK, `put` через follower возвращает NOT_LEADER_FOR_WRITE. Конфликт разрешается по LWW (Lamport clock).
+3. **Leaderless mode:** после переключения обратно `put`/`get` работают с кворумом.
+
+### Пояснение
+
+Система поддерживает три режима работы: single-leader (ДЗ2), multi-leader (ДЗ3) и leaderless (ДЗ4). Переключение между режимами происходит через `setMode` и рассылку CLUSTER_UPDATE всем узлам. Каждый режим использует свой координатор репликации, но все они работают поверх одного TCP-протокола и одной модели данных.
